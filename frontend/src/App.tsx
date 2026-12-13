@@ -12,14 +12,17 @@ import {
   sampleColumnProject, sampleEnzymeProject, sampleGroupedProject, sampleProject, sampleSummaryProject,
   TABLE_LABELS, withDefaults, type GroupError, type LayoutPanel, type LayoutState, type Project,
 } from './project'
+import { sampleSynergyState, type SynergyState } from './engine/synergy'
 import './App.css'
 
 const loadGraphView = () => import('./components/GraphView').then((m) => ({ default: m.GraphView }))
 const loadBarGraph = () => import('./components/BarGraph').then((m) => ({ default: m.BarGraph }))
 const loadLayoutView = () => import('./components/LayoutView').then((m) => ({ default: m.LayoutView }))
+const loadSynergyView = () => import('./components/SynergyView').then((m) => ({ default: m.SynergyView }))
 const GraphView = lazy(loadGraphView)
 const BarGraph = lazy(loadBarGraph)
 const LayoutView = lazy(loadLayoutView)
+const SynergyView = lazy(loadSynergyView)
 
 function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob)
@@ -37,7 +40,8 @@ export default function App() {
   const [gresult, setGresult] = useState<GroupResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [view, setView] = useState<'editor' | 'layout'>('editor')
+  const [view, setView] = useState<'editor' | 'layout' | 'synergy'>('editor')
+  const [synergyState, setSynergyState] = useState<SynergyState>(sampleSynergyState)
   const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -241,6 +245,7 @@ export default function App() {
           <button className={view === 'layout' ? 'active' : ''} onClick={() => setView('layout')}>
             Layout{layoutState.panels.length ? ` (${layoutState.panels.length})` : ''}
           </button>
+          <button className={view === 'synergy' ? 'active' : ''} onClick={() => setView('synergy')}>Synergy</button>
         </div>
 
         <section>
@@ -442,7 +447,16 @@ export default function App() {
       {view === 'editor' && graphVisible && isXY && model?.note && project.model !== 'none' && <div className="note">ℹ {model.note}</div>}
       {view === 'editor' && graphVisible && !isXY && gresult?.plot_error && <div className="note">ℹ {gresult.plot_error}</div>}
 
-      {view === 'layout' ? (
+      {view === 'synergy' ? (
+        <Suspense fallback={<div className="empty">Loading synergy workspace…</div>}>
+          <SynergyView
+            state={synergyState}
+            onChange={setSynergyState}
+            onDownload={download}
+            onError={setError}
+          />
+        </Suspense>
+      ) : view === 'layout' ? (
         <Suspense fallback={<div className="empty">Loading layout…</div>}>
           <LayoutView
             layout={layoutState}

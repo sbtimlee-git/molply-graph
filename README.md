@@ -75,6 +75,10 @@ npm run dev                    # http://localhost:5173 (/api 는 8000으로 프�
 - ~~v0.6: 추가 생물·약리 회귀 모델 & 멀티 그래프 레이아웃~~ ✅
   - 수용체 결합 4종(One-site specific, Total & nonspecific, Competitive 1-site / 2-site), 효소 동역학·저해 3종(Substrate inhibition, Allosteric sigmoidal, log[Inhibitor] IC50), Biphasic dose–response 추가 (카테고리별 `<optgroup>` 분류)
   - Multi-Graph Layout 빌더: 여러 XY·Column·Grouped 그래프를 그리드(1~4열)로 배치, 패널 라벨(`A/B/C`·`a/b/c`), 순서 이동/편집/복제, 통합 300 dpi Figure PNG/SVG/PDF 내보내기
+- ~~v0.7: 순수 TypeScript 초고속 엔진 & 약물 병용 시너지(Synergy) 분석~~ ✅
+  - Pyodide 제거, 100% 브라우저 네이티브 TypeScript 엔진으로 전면 전환 (초기 로딩 29.6초 → 0.49초)
+  - **Synergy** 워크스페이스: Raw 플레이트 데이터 + Blank 제거(행별/평균/고정값) → % Viability 정규화 → **Bliss / HSA / Loewe / ZIP** 시너지 스코어 계산, 2D 히트맵 · 3D 서피스 · 300 dpi PNG/SVG/PDF/CSV 내보내기
 - Desktop: Tauri + PyInstaller sidecar (`VITE_API_BASE` 를 로컬 sidecar 주소로)
+
 
 
