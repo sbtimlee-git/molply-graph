@@ -118,3 +118,35 @@ button.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.1); }
 .custom-eq .hint { font-size: 11px; color: #777; }
 .results .compare-table { margin-top: 12px; }
 .toolbar select { max-width: 270px; text-overflow: ellipsis; }
+
+/* v0.6: multi-graph layout */
+.view-tabs { display: inline-flex; background: #eef1f7; border-radius: 6px; padding: 2px; gap: 2px; }
+.view-tabs button { border: none; background: transparent; padding: 4px 10px; border-radius: 5px; font-size: 12px; font-weight: 600; color: #555; cursor: pointer; }
+.view-tabs button.active { background: #fff; color: #1f4fe0; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.toolbar button.layout-add { background: #eff4ff; border-color: #b7c8f8; color: #1f4fe0; font-weight: 600; }
+.layout-page { padding: 14px 18px 28px; display: flex; flex-direction: column; gap: 14px; }
+.layout-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 14px; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.layout-bar label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #555; font-weight: 500; }
+.layout-bar select, .layout-bar input { padding: 4px 7px; border: 1px solid #c8cfdc; border-radius: 4px; font-size: 12.5px; }
+.layout-actions { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.layout-actions button { padding: 5px 10px; border: 1px solid #c8cfdc; border-radius: 5px; background: #fff; font-size: 12.5px; cursor: pointer; }
+.layout-actions button.primary, .layout-empty-btns button.primary { background: #1f4fe0; border-color: #1f4fe0; color: #fff; font-weight: 600; }
+.layout-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+.layout-actions .sep { width: 1px; height: 20px; background: #dde3f0; margin: 0 4px; }
+.layout-empty { background: #fff; border: 1px dashed #c8cfdc; border-radius: 10px; padding: 48px 24px; text-align: center; max-width: 680px; margin: 24px auto; }
+.layout-empty h3 { margin: 0 0 8px; font-size: 18px; }
+.layout-empty p { margin: 0 0 18px; color: #666; font-size: 13.5px; line-height: 1.5; }
+.layout-empty-btns { display: flex; justify-content: center; gap: 10px; }
+.layout-empty-btns button { padding: 7px 14px; border: 1px solid #c8cfdc; border-radius: 6px; background: #fff; font-size: 13px; cursor: pointer; }
+.layout-canvas { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.layout-suptitle { text-align: center; margin: 0 0 14px; font-size: 18px; }
+.layout-grid { display: grid; gap: 16px; }
+.layout-card { border: 1px solid #e2e7f0; border-radius: 8px; padding: 10px; background: #fcfdff; display: flex; flex-direction: column; }
+.layout-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.panel-letter { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 5px; background: #0f172a; color: #fff; font-weight: 700; font-size: 13px; }
+.panel-title { font-size: 12.5px; font-weight: 600; color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-tools { margin-left: auto; display: flex; gap: 4px; }
+.panel-tools button { padding: 2px 6px; border: 1px solid #d5dbe6; border-radius: 4px; background: #fff; font-size: 11px; cursor: pointer; }
+.panel-tools button:disabled { opacity: 0.4; cursor: not-allowed; }
+.layout-card-body .plot { min-height: 320px; }
+

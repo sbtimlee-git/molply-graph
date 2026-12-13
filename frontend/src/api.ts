@@ -12,6 +12,7 @@ export interface ModelInfo {
   equation: string
   params: string[]
   note: string
+  category?: string
 }
 
 export interface ParamEstimate {
@@ -232,6 +233,38 @@ export const httpEngine = {
     if (!res.ok) await json(res)
     return res.blob()
   },
+
+  exportLayout: async (req: ExportLayoutRequest): Promise<Blob> => {
+    const res = await fetch(`${BASE}/api/export_layout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    })
+    if (!res.ok) await json(res)
+    return res.blob()
+  },
+}
+
+export interface LayoutPanelExport {
+  kind: 'xy' | 'groups'
+  request: AnalyzeRequest | GroupsRequest
+  style: Style
+  label?: string | null
+}
+
+export interface LayoutConfig {
+  cols: number
+  panel_width: number
+  panel_height: number
+  label_style: 'ABC' | 'abc' | 'none'
+  title: string
+  dpi: number
+}
+
+export interface ExportLayoutRequest {
+  panels: LayoutPanelExport[]
+  layout: LayoutConfig
+  format: ExportFormat
 }
 
 // ------------------------------------------------------------ Column / Grouped tables

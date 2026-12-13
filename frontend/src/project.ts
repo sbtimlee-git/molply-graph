@@ -1,6 +1,6 @@
 // Project state: the single JSON document that is saved/loaded (web: download,
 // desktop: local file). Keep it plain data so the format stays portable.
-import type { AnalyzeRequest, Band, CellData, CompareMode, ErrorKind, GroupsRequest, Num, PlotKind, XTransform } from './api'
+import type { AnalyzeRequest, Band, CellData, CompareMode, ErrorKind, GroupsRequest, LayoutPanelExport, Num, PlotKind, Style, XTransform } from './api'
 
 /** Prism-style XY table formats. */
 export type TableFormat = 'replicates' | 'mean_sd_n' | 'mean_sem_n'
@@ -140,6 +140,26 @@ export interface Project {
   xLabel: string
   yLabel: string
   style: GraphStyle
+  layout?: LayoutState
+}
+
+export interface LayoutPanel {
+  id: string
+  label?: string
+  project: Omit<Project, 'layout'>
+}
+
+export interface LayoutState {
+  cols: number
+  panelWidth: number
+  panelHeight: number
+  labelStyle: 'ABC' | 'abc' | 'none'
+  title: string
+  panels: LayoutPanel[]
+}
+
+export function defaultLayout(): LayoutState {
+  return { cols: 2, panelWidth: 4.5, panelHeight: 3.6, labelStyle: 'ABC', title: '', panels: [] }
 }
 
 export interface TableShape {
@@ -533,3 +553,115 @@ export function alignStyle(p: Project, resultNames: string[]): GraphStyle {
     }),
   }
 }
+
+/** Receptor binding demo: saturation binding (WT vs Mutant), triplicates. */
+export function sampleBindingProject(): Project {
+  const rnd = noise(23)
+  const concs = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64]
+  const rows = concs.map((c) => [
+    String(c),
+    ...[0, 1, 2].map(() => Math.max(0, 145 * c / (3.2 + c) + rnd() * 4.5).toFixed(1)),
+    ...[0, 1, 2].map(() => Math.max(0, 110 * c / (12.5 + c) + rnd() * 4.0).toFixed(1)),
+  ])
+  return {
+    ...BASE_SETTINGS,
+    format: 'replicates',
+    xTitle: '[Radioligand] (nM)',
+    groups: ['WT receptor', 'Mutant'],
+    replicates: 3,
+    rows,
+    model: 'binding_one_site',
+    xTransform: 'none',
+    error: 'sem',
+    band: 'none',
+    title: 'Saturation binding',
+    xLabel: '[Radioligand] (nM)',
+    yLabel: 'Specific binding (cpm)',
+  }
+}
+
+/** Enzyme kinetics demo: substrate inhibition, triplicates. */
+export function sampleEnzymeProject(): Project {
+  const rnd = noise(31)
+  const subs = [0.5, 1, 2, 4, 8, 15, 30, 60, 120]
+  const rows = subs.map((s) => [
+    String(s),
+    ...[0, 1, 2].map(() => Math.max(0, 95 * s / (4.0 + s * (1 + s / 28.0)) + rnd() * 2.2).toFixed(1)),
+  ])
+  return {
+    ...BASE_SETTINGS,
+    format: 'replicates',
+    xTitle: '[Substrate] (mM)',
+    groups: ['Enzyme velocity'],
+    replicates: 3,
+    rows,
+    model: 'substrate_inhibition',
+    xTransform: 'none',
+    error: 'sem',
+    band: 'none',
+    title: 'Substrate inhibition',
+    xLabel: '[Substrate] (mM)',
+    yLabel: 'Velocity (μM/min)',
+  }
+}
+
+export function stripLayout(p: Project): Omit<Project, 'layout'> {
+  const { layout: _omit, ...rest } = p
+  return JSON.parse(JSON.stringify(rest))
+}
+
+export function createPanel(p: Project): LayoutPanel {
+  return {
+    id: `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    project: stripLayout(p),
+  }
+}
+
+export function panelToExport(panel: LayoutPanel, seriesNames: string[]): LayoutPanelExport {
+  const p: Project = { ...panel.project }
+  const isXY = p.tableType === 'xy'
+  const st = alignStyle(p, seriesNames)
+  const style: Style = {
+    title: p.title,
+    x_label: p.xLabel,
+    y_label: p.yLabel,
+    band: p.band,
+    dpi: 300,
+    x_scale: st.xScale,
+    y_scale: st.yScale,
+    x_min: parseCell(st.xMin),
+    x_max: parseCell(st.xMax),
+    y_min: parseCell(st.yMin),
+    y_max: parseCell(st.yMax),
+    points: isXY ? st.points : (p.showPoints ? 'individual' : 'mean'),
+    marker_size: st.markerSize,
+    line_width: st.lineWidth,
+    legend: st.legend === 'auto' ? null : st.legend === 'show',
+    x_rotation: p.xRotation,
+    series: st.series,
+  }
+  return {
+    kind: isXY ? 'xy' : 'groups',
+    request: isXY ? buildRequest(p) : buildGroupsRequest(p),
+    style,
+    label: panel.label ?? null,
+  }
+}
+
+/** Ready-made 2×2 publication figure combining XY, binding, ANOVA bar, and Violin. */
+export function sampleLayoutPanels(): LayoutPanel[] {
+  const violinCol: Project = {
+    ...sampleColumnProject(),
+    test: 'kruskal',
+    posthoc: 'dunn',
+    plotKind: 'violin',
+    title: 'Distribution (Violin)',
+  }
+  return [
+    createPanel(sampleProject()),
+    createPanel(sampleBindingProject()),
+    createPanel(sampleEnzymeProject()),
+    createPanel(violinCol),
+  ]
+}
+

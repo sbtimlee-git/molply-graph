@@ -72,5 +72,9 @@ npm run dev                    # http://localhost:5173 (/api 는 8000으로 프�
   - Kruskal-Wallis 사후검정으로 Dunn's multiple comparisons (동점 보정 + Bonferroni, `scikit-posthocs`와 교차검증) 및 유의성 브래킷
   - Column/Grouped 그래프에 Box & whiskers (Min–Max / Tukey 1.5×IQR) 및 Violin plot 추가 (프리뷰·내보내기 동일 형상)
   - Compare: “특정 파라미터가 모든 데이터셋에서 같은가?” (예: LogEC50 공유 global fit, 공유값 ± SE/95% CI, F-test/AICc, 점선 귀무가설 곡선)
+- ~~v0.6: 추가 생물·약리 회귀 모델 & 멀티 그래프 레이아웃~~ ✅
+  - 수용체 결합 4종(One-site specific, Total & nonspecific, Competitive 1-site / 2-site), 효소 동역학·저해 3종(Substrate inhibition, Allosteric sigmoidal, log[Inhibitor] IC50), Biphasic dose–response 추가 (카테고리별 `<optgroup>` 분류)
+  - Multi-Graph Layout 빌더: 여러 XY·Column·Grouped 그래프를 그리드(1~4열)로 배치, 패널 라벨(`A/B/C`·`a/b/c`), 순서 이동/편집/복제, 통합 300 dpi Figure PNG/SVG/PDF 내보내기
 - Desktop: Tauri + PyInstaller sidecar (`VITE_API_BASE` 를 로컬 sidecar 주소로)
+
 

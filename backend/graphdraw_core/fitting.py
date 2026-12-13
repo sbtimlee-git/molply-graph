@@ -109,12 +109,23 @@ def fit_model(
         # Retry from rescaled starting values if the first attempt fails
         # (matters most for user-defined equations with naive guesses).
         starts = [p0] + [p0 * f for f in (0.1, 10.0, -1.0)] + [p0 + 1.0]
+        bounds = model.bounds
+        if bounds is not None:
+            lo_b = np.asarray(bounds[0], dtype=float)
+            hi_b = np.asarray(bounds[1], dtype=float)
+            eps = 1e-9
+            starts = [
+                np.clip(s, np.where(np.isfinite(lo_b), lo_b + eps, -np.inf),
+                        np.where(np.isfinite(hi_b), hi_b - eps, np.inf))
+                for s in starts
+            ]
         last_exc: Exception | None = None
         for start in starts:
             try:
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
-                    popt, pcov = curve_fit(model.func, x, y, p0=start, maxfev=20000)
+                    kw = {"bounds": bounds} if bounds is not None else {}
+                    popt, pcov = curve_fit(model.func, x, y, p0=start, maxfev=30000, **kw)
                 if not np.all(np.isfinite(model.func(x, *popt))):
                     raise ValueError("model is not finite at the best-fit values")
                 if any(issubclass(w.category, OptimizeWarning) for w in caught):

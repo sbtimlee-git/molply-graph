@@ -13,7 +13,7 @@ from .analysis import SeriesInput, XYAnalysisRequest, run_xy_analysis
 from .data import read_table, to_grid
 from .models import MODELS, list_models
 from .groups import analyze_groups
-from .plotting import render_groups, render_xy
+from .plotting import render_groups, render_layout, render_xy
 
 _STYLE_KEYS = {"title", "x_label", "y_label", "band", "x_min", "x_max",
                "y_min", "y_max", "width", "height", "dpi", "x_scale", "y_scale",
@@ -91,3 +91,23 @@ def export_groups_b64(body_json: str) -> str:
         raise ValueError("format must be png, svg or pdf")
     style = {k: v for k, v in (body.get("style") or {}).items() if k in _STYLE_KEYS}
     return base64.b64encode(render_groups(analyze_groups(body), style, fmt)).decode("ascii")
+
+
+def export_layout_b64(body_json: str) -> str:
+    body = json.loads(body_json)
+    fmt = body.get("format", "png")
+    if fmt not in ("png", "svg", "pdf"):
+        raise ValueError("format must be png, svg or pdf")
+    raw_panels = body.get("panels") or []
+    if not raw_panels:
+        raise ValueError("At least one panel is required")
+    panels = []
+    for p in raw_panels:
+        kind = p.get("kind", "xy")
+        req = p["request"]
+        res = analyze_groups(req) if kind == "groups" else run_xy_analysis(_request(req))
+        style = {k: v for k, v in (p.get("style") or {}).items() if k in _STYLE_KEYS}
+        panels.append({"kind": kind, "result": res, "style": style, "label": p.get("label")})
+    data = render_layout(panels, body.get("layout") or {}, fmt)
+    return base64.b64encode(data).decode("ascii")
+

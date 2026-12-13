@@ -1,7 +1,7 @@
 // Serverless engine: runs the *same* Python core (backend/graphdraw_core) inside
 // the browser with Pyodide, so the app can be hosted as static files
 // (GitHub Pages). The .py sources are bundled at build time.
-import type { AnalysisResult, AnalyzeRequest, ExportFormat, Grid, GroupResult, GroupsRequest, ModelInfo, Style } from './api'
+import type { AnalysisResult, AnalyzeRequest, ExportFormat, ExportLayoutRequest, Grid, GroupResult, GroupsRequest, ModelInfo, Style } from './api'
 
 const PYODIDE_VERSION = '314.0.8'
 const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
@@ -114,6 +114,9 @@ export const pyodideEngine = {
 
   exportGroups: (req: GroupsRequest, style: Style, format: ExportFormat) =>
     call((b) => toBlob(b.export_groups_b64(JSON.stringify({ ...req, style, format })) as string, format)),
+
+  exportLayout: (req: ExportLayoutRequest) =>
+    call((b) => toBlob(b.export_layout_b64(JSON.stringify(req)) as string, req.format)),
 }
 
 function toBlob(b64: string, format: ExportFormat): Blob {

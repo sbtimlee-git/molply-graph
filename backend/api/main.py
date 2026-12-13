@@ -183,3 +183,46 @@ def export_groups(req: ExportGroupsIn):
     data = core.render_groups(_groups(req), req.style.model_dump(), req.format)
     return Response(data, media_type=MIME[req.format],
                     headers={"Content-Disposition": f'attachment; filename="graph.{req.format}"'})
+
+
+# ---------------------------------------------------------------- Multi-graph layout
+class LayoutPanelIn(BaseModel):
+    kind: Literal["xy", "groups"] = "xy"
+    request: dict
+    style: StyleIn = StyleIn()
+    label: str | None = None
+
+
+class LayoutConfigIn(BaseModel):
+    cols: int = Field(2, ge=1, le=6)
+    panel_width: float = Field(4.5, ge=2.0, le=12.0)
+    panel_height: float = Field(3.6, ge=2.0, le=12.0)
+    label_style: Literal["ABC", "abc", "none"] = "ABC"
+    title: str = ""
+    dpi: int = Field(300, ge=72, le=1200)
+
+
+class ExportLayoutIn(BaseModel):
+    panels: list[LayoutPanelIn] = Field(min_length=1)
+    layout: LayoutConfigIn = LayoutConfigIn()
+    format: Literal["png", "svg", "pdf"] = "png"
+
+
+@app.post("/api/export_layout")
+def export_layout(req: ExportLayoutIn):
+    rendered_panels = []
+    for p in req.panels:
+        if p.kind == "groups":
+            res = _groups(GroupsIn(**p.request))
+        else:
+            res = _run(AnalyzeIn(**p.request))
+        rendered_panels.append({
+            "kind": p.kind,
+            "result": res,
+            "style": p.style.model_dump(),
+            "label": p.label,
+        })
+    data = core.render_layout(rendered_panels, req.layout.model_dump(), req.format)
+    return Response(data, media_type=MIME[req.format],
+                    headers={"Content-Disposition": f'attachment; filename="figure.{req.format}"'})
+

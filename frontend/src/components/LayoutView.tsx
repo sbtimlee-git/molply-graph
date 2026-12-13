@@ -1,0 +1,216 @@
+import { useEffect, useState } from 'react'
+import { api, type AnalysisResult, type ExportFormat, type GroupResult } from '../api'
+import {
+  alignStyle, buildGroupsRequest, buildRequest, panelToExport, sampleLayoutPanels,
+  type LayoutPanel, type LayoutState, type Project,
+} from '../project'
+import { GraphView } from './GraphView'
+import { BarGraph } from './BarGraph'
+
+interface Props {
+  layout: LayoutState
+  onChange: (next: LayoutState) => void
+  onAddCurrent: () => void
+  onEditPanel: (panel: LayoutPanel) => void
+  onExportDownload: (blob: Blob, filename: string) => void
+  onError: (msg: string) => void
+}
+
+function panelLetter(index: number, style: LayoutState['labelStyle']): string {
+  if (style === 'none') return ''
+  const base = style === 'abc' ? 97 : 65
+  if (index < 26) return String.fromCharCode(base + index)
+  return String.fromCharCode(base + Math.floor(index / 26) - 1) + String.fromCharCode(base + (index % 26))
+}
+
+type CachedRes = { kind: 'xy'; data: AnalysisResult } | { kind: 'groups'; data: GroupResult } | { kind: 'err'; msg: string }
+
+export function LayoutView({ layout, onChange, onAddCurrent, onEditPanel, onExportDownload, onError }: Props) {
+  const [cache, setCache] = useState<Record<string, CachedRes>>({})
+  const [exporting, setExporting] = useState(false)
+
+  // Compute analysis results for any panels not yet in cache
+  useEffect(() => {
+    let cancelled = false
+    const missing = layout.panels.filter((p) => !cache[p.id])
+    if (!missing.length) return
+    ;(async () => {
+      for (const panel of missing) {
+        if (cancelled) return
+        const p: Project = { ...panel.project }
+        try {
+          if (p.tableType === 'xy') {
+            const data = await api.analyze(buildRequest(p))
+            if (!cancelled) setCache((c) => ({ ...c, [panel.id]: { kind: 'xy', data } }))
+          } else {
+            const data = await api.analyzeGroups(buildGroupsRequest(p))
+            if (!cancelled) setCache((c) => ({ ...c, [panel.id]: { kind: 'groups', data } }))
+          }
+        } catch (e) {
+          if (!cancelled) setCache((c) => ({ ...c, [panel.id]: { kind: 'err', msg: (e as Error).message } }))
+        }
+      }
+    })()
+    return () => { cancelled = true }
+  }, [layout.panels, cache])
+
+  const setField = <K extends keyof LayoutState>(k: K, v: LayoutState[K]) => onChange({ ...layout, [k]: v })
+
+  const move = (idx: number, dir: -1 | 1) => {
+    const j = idx + dir
+    if (j < 0 || j >= layout.panels.length) return
+    const panels = [...layout.panels]
+    ;[panels[idx], panels[j]] = [panels[j], panels[idx]]
+    onChange({ ...layout, panels })
+  }
+
+  const remove = (id: string) => onChange({ ...layout, panels: layout.panels.filter((p) => p.id !== id) })
+
+  const duplicate = (panel: LayoutPanel) => {
+    const copy: LayoutPanel = {
+      id: `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      project: JSON.parse(JSON.stringify(panel.project)),
+    }
+    const idx = layout.panels.findIndex((p) => p.id === panel.id)
+    const panels = [...layout.panels]
+    panels.splice(idx + 1, 0, copy)
+    onChange({ ...layout, panels })
+  }
+
+  const exportFigure = async (format: ExportFormat) => {
+    if (!layout.panels.length) return
+    setExporting(true)
+    try {
+      const panels = layout.panels.map((panel, idx) => {
+        const c = cache[panel.id]
+        const seriesNames = c && c.kind !== 'err'
+          ? c.data.series.map((s) => s.name)
+          : panel.project.groups
+        const exp = panelToExport(panel, seriesNames)
+        if (panel.label) exp.label = panel.label
+        else exp.label = panelLetter(idx, layout.labelStyle) || ''
+        return exp
+      })
+      const blob = await api.exportLayout({
+        panels,
+        layout: {
+          cols: layout.cols,
+          panel_width: layout.panelWidth,
+          panel_height: layout.panelHeight,
+          label_style: layout.labelStyle,
+          title: layout.title,
+          dpi: 300,
+        },
+        format,
+      })
+      const base = (layout.title || 'figure').replace(/[^a-z0-9_-]+/gi, '_')
+      onExportDownload(blob, `${base}.${format}`)
+    } catch (e) {
+      onError((e as Error).message)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  return (
+    <div className="layout-page">
+      <div className="layout-bar">
+        <label>
+          Columns
+          <select value={layout.cols} onChange={(e) => setField('cols', +e.target.value)}>
+            {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} col{n > 1 ? 's' : ''}</option>)}
+          </select>
+        </label>
+        <label>
+          Labels
+          <select value={layout.labelStyle} onChange={(e) => setField('labelStyle', e.target.value as LayoutState['labelStyle'])}>
+            <option value="ABC">A, B, C…</option>
+            <option value="abc">a, b, c…</option>
+            <option value="none">None</option>
+          </select>
+        </label>
+        <label>
+          Figure title
+          <input value={layout.title} placeholder="Optional suptitle (e.g. Figure 1)"
+            onChange={(e) => setField('title', e.target.value)} style={{ width: 210 }} />
+        </label>
+        <label>
+          Panel (in)
+          <input type="number" min={2.5} max={10} step={0.5} value={layout.panelWidth}
+            onChange={(e) => setField('panelWidth', Math.max(2.5, +e.target.value || 4.5))} style={{ width: 54 }} />
+          ×
+          <input type="number" min={2.5} max={10} step={0.5} value={layout.panelHeight}
+            onChange={(e) => setField('panelHeight', Math.max(2.5, +e.target.value || 3.6))} style={{ width: 54 }} />
+        </label>
+        <div className="layout-actions">
+          <button onClick={onAddCurrent}>+ Current graph</button>
+          <button onClick={() => onChange({ ...layout, cols: 2, title: layout.title || 'Figure 1', panels: sampleLayoutPanels() })}>
+            Sample 2×2 Figure
+          </button>
+          {layout.panels.length > 0 && (
+            <button onClick={() => onChange({ ...layout, panels: [] })}>Clear</button>
+          )}
+          <span className="sep" />
+          <button className="primary" disabled={!layout.panels.length || exporting} onClick={() => exportFigure('png')}>
+            {exporting ? 'Exporting…' : 'Figure PNG'}
+          </button>
+          <button disabled={!layout.panels.length || exporting} onClick={() => exportFigure('svg')}>SVG</button>
+          <button disabled={!layout.panels.length || exporting} onClick={() => exportFigure('pdf')}>PDF</button>
+        </div>
+      </div>
+
+      {layout.panels.length === 0 ? (
+        <div className="layout-empty">
+          <h3>Multi-Graph Figure Layout</h3>
+          <p>Compose multiple XY curves, receptor binding fits, ANOVA bar charts, and Box/Violin plots into one publication-ready Figure (300 dpi PNG, editable SVG, or PDF).</p>
+          <div className="layout-empty-btns">
+            <button className="primary" onClick={onAddCurrent}>+ Add current graph</button>
+            <button onClick={() => onChange({ ...layout, cols: 2, title: 'Figure 1', panels: sampleLayoutPanels() })}>
+              Load sample 2×2 Figure
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="layout-canvas">
+          {layout.title && <h2 className="layout-suptitle">{layout.title}</h2>}
+          <div className="layout-grid" style={{ gridTemplateColumns: `repeat(${Math.min(layout.cols, layout.panels.length)}, minmax(0, 1fr))` }}>
+            {layout.panels.map((panel, idx) => {
+              const p: Project = { ...panel.project }
+              const c = cache[panel.id]
+              const letter = panel.label ?? panelLetter(idx, layout.labelStyle)
+              const seriesNames = c && c.kind !== 'err' ? c.data.series.map((s) => s.name) : p.groups
+              const style = alignStyle(p, seriesNames)
+              return (
+                <div key={panel.id} className="layout-card">
+                  <div className="layout-card-head">
+                    <span className="panel-letter">{letter || `#${idx + 1}`}</span>
+                    <span className="panel-title">{p.title || (p.tableType === 'xy' ? p.model : p.tableType)}</span>
+                    <div className="panel-tools">
+                      <button title="Move left" disabled={idx === 0} onClick={() => move(idx, -1)}>←</button>
+                      <button title="Move right" disabled={idx === layout.panels.length - 1} onClick={() => move(idx, 1)}>→</button>
+                      <button title="Load into editor" onClick={() => onEditPanel(panel)}>Edit</button>
+                      <button title="Duplicate panel" onClick={() => duplicate(panel)}>Dup</button>
+                      <button title="Remove panel" onClick={() => remove(panel.id)}>×</button>
+                    </div>
+                  </div>
+                  <div className="layout-card-body">
+                    {!c ? (
+                      <div className="empty">Rendering panel…</div>
+                    ) : c.kind === 'err' ? (
+                      <div className="error">{c.msg}</div>
+                    ) : c.kind === 'xy' ? (
+                      <GraphView result={c.data} band={p.band} title={p.title} xLabel={p.xLabel} yLabel={p.yLabel} style={style} />
+                    ) : (
+                      <BarGraph result={c.data} title={p.title} xLabel={p.xLabel} yLabel={p.yLabel}
+                        style={style} showPoints={p.showPoints} xRotation={p.xRotation} />
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

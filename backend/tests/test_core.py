@@ -410,3 +410,115 @@ def test_shared_logec50_4pl():
     assert "not a parameter" in bad["comparison_error"]
     png = core.render_xy(b, {"x_label": "x"}, "png")
     assert png[:4] == b"\x89PNG"
+
+
+def test_receptor_binding_models():
+    # One-site specific binding
+    x = np.array([0.5, 1, 2, 4, 8, 16, 32, 64], dtype=float)
+    y = 120.0 * x / (5.0 + x)
+    r = core.fit_model("binding_one_site", x, y)
+    p = {q.name: q.value for q in r.params}
+    assert p["Bmax"] == pytest.approx(120.0, rel=1e-4)
+    assert p["Kd"] == pytest.approx(5.0, rel=1e-4)
+
+    # Total + nonspecific binding
+    x2 = np.array([0, 0.5, 1, 2, 4, 8, 16, 32, 64, 100], dtype=float)
+    y2 = 150.0 * x2 / (4.0 + x2) + 0.8 * x2 + 12.0
+    r2 = core.fit_model("binding_total_ns", x2, y2)
+    p2 = {q.name: q.value for q in r2.params}
+    assert p2["Bmax"] == pytest.approx(150.0, rel=1e-3)
+    assert p2["Kd"] == pytest.approx(4.0, rel=1e-3)
+    assert p2["NS"] == pytest.approx(0.8, rel=1e-3)
+    assert p2["Background"] == pytest.approx(12.0, rel=1e-3)
+
+    # Competitive binding — one site & two sites
+    lx = np.linspace(-10, -3, 15)
+    y_c1 = 5.0 + 95.0 / (1.0 + 10.0 ** (lx - (-6.5)))
+    rc1 = core.fit_model("binding_comp_1", lx, y_c1)
+    pc1 = {q.name: q.value for q in rc1.params}
+    assert pc1["LogIC50"] == pytest.approx(-6.5, abs=1e-4)
+    assert rc1.derived["IC50"] == pytest.approx(10.0 ** -6.5, rel=1e-4)
+
+    y_c2 = 10.0 + 90.0 * (0.4 / (1.0 + 10.0 ** (lx - (-8.0))) + 0.6 / (1.0 + 10.0 ** (lx - (-5.0))))
+    rc2 = core.fit_model("binding_comp_2", lx, y_c2)
+    pc2 = {q.name: q.value for q in rc2.params}
+    ics = sorted([pc2["LogIC50_Hi"], pc2["LogIC50_Lo"]])
+    assert ics[0] == pytest.approx(-8.0, abs=1e-2)
+    assert ics[1] == pytest.approx(-5.0, abs=1e-2)
+
+
+def test_enzyme_inhibition_and_biphasic_models():
+    # Substrate inhibition
+    s = np.array([0.2, 0.5, 1, 2, 5, 10, 20, 40, 80, 150], dtype=float)
+    v = 80.0 * s / (3.0 + s * (1.0 + s / 25.0))
+    rs = core.fit_model("substrate_inhibition", s, v)
+    ps = {q.name: q.value for q in rs.params}
+    assert ps["Vmax"] == pytest.approx(80.0, rel=1e-3)
+    assert ps["Km"] == pytest.approx(3.0, rel=1e-3)
+    assert ps["Ki"] == pytest.approx(25.0, rel=1e-3)
+
+    # Allosteric sigmoidal
+    s2 = np.array([0.1, 0.5, 1, 2, 4, 6, 8, 12, 20, 40], dtype=float)
+    v2 = 100.0 * (s2 ** 2.5) / (5.0 ** 2.5 + s2 ** 2.5)
+    ra = core.fit_model("allosteric_sigmoidal", s2, v2)
+    pa = {q.name: q.value for q in ra.params}
+    assert pa["Vmax"] == pytest.approx(100.0, rel=1e-3)
+    assert pa["Khalf"] == pytest.approx(5.0, rel=1e-3)
+    assert pa["h"] == pytest.approx(2.5, rel=1e-3)
+
+    # log[Inhibitor] vs response (IC50, variable slope)
+    lx = np.linspace(-9, -4, 12)
+    yi = 5.0 + 95.0 / (1.0 + 10.0 ** ((lx - (-6.8)) * 1.4))
+    ri = core.fit_model("inhibitor_ic50", lx, yi)
+    pi = {q.name: q.value for q in ri.params}
+    assert pi["LogIC50"] == pytest.approx(-6.8, abs=1e-4)
+    assert pi["HillSlope"] == pytest.approx(1.4, rel=1e-3)
+    assert ri.derived["IC50"] == pytest.approx(10.0 ** -6.8, rel=1e-4)
+
+    # Biphasic dose-response
+    lx2 = np.linspace(-10, -3, 18)
+    yb = 0.0 + 100.0 * (0.45 / (1.0 + 10.0 ** ((-8.0 - lx2) * 1.2)) + 0.55 / (1.0 + 10.0 ** ((-5.0 - lx2) * 1.0)))
+    rb = core.fit_model("biphasic", lx2, yb)
+    assert rb.r_squared > 0.9999
+
+
+def test_multi_graph_layout_export():
+    import base64, json
+    from fastapi.testclient import TestClient
+    from api.main import app
+    from graphdraw_core.bridge import export_layout_b64
+
+    xy_req = {
+        "x": [0.5, 1, 2, 4, 8, 16, 32],
+        "series": [{"name": "Ligand", "Y": [[10], [18], [32], [50], [70], [88], [98]]}],
+        "model": "binding_one_site",
+    }
+    grp_req = {
+        "table_type": "column",
+        "groups": [
+            {"name": "Ctrl", "values": [10, 12, 11, 13]},
+            {"name": "Drug", "values": [24, 26, 25, 28]},
+        ],
+        "test": "t_unpaired",
+        "plot": "box",
+    }
+    payload = {
+        "panels": [
+            {"kind": "xy", "request": xy_req, "style": {"title": "Binding", "x_label": "[L] (nM)", "y_label": "Bound"}},
+            {"kind": "groups", "request": grp_req, "style": {"title": "Effect", "y_label": "Activity"}},
+        ],
+        "layout": {"cols": 2, "label_style": "ABC", "title": "Figure 1", "dpi": 150},
+        "format": "png",
+    }
+    # Pyodide bridge
+    b64 = export_layout_b64(json.dumps(payload))
+    raw = base64.b64decode(b64)
+    assert raw[:4] == b"\x89PNG"
+
+    # FastAPI endpoint (SVG)
+    client = TestClient(app)
+    resp = client.post("/api/export_layout", json={**payload, "format": "svg"})
+    assert resp.status_code == 200
+    assert b"<svg" in resp.content
+    assert b"Figure 1" in resp.content
+

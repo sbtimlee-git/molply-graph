@@ -8,10 +8,12 @@ import { GraphView } from './components/GraphView'
 import { ResultsTable } from './components/ResultsTable'
 import { BarGraph } from './components/BarGraph'
 import { GroupResults } from './components/GroupResults'
+import { LayoutView } from './components/LayoutView'
 import {
-  alignStyle, blankProject, equationParams, buildGroupsRequest, buildRequest, COLUMN_TESTS, defaultGroupName, FORMAT_LABELS,
-  GROUPED_TESTS, parseCell, projectFromGrid, reshape, sampleColumnProject, sampleGroupedProject, sampleProject,
-  sampleSummaryProject, TABLE_LABELS, withDefaults, type GroupError, type Project,
+  alignStyle, blankProject, createPanel, defaultLayout, equationParams, buildGroupsRequest, buildRequest, COLUMN_TESTS,
+  defaultGroupName, FORMAT_LABELS, GROUPED_TESTS, parseCell, projectFromGrid, reshape, sampleBindingProject,
+  sampleColumnProject, sampleEnzymeProject, sampleGroupedProject, sampleProject, sampleSummaryProject,
+  TABLE_LABELS, withDefaults, type GroupError, type LayoutPanel, type LayoutState, type Project,
 } from './project'
 import './App.css'
 
@@ -31,10 +33,36 @@ export default function App() {
   const [gresult, setGresult] = useState<GroupResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [view, setView] = useState<'editor' | 'layout'>('editor')
+  const [addedFlash, setAddedFlash] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const projRef = useRef<HTMLInputElement>(null)
 
   const isXY = project.tableType === 'xy'
+  const layoutState: LayoutState = project.layout ?? defaultLayout()
+  const setLayout = (next: LayoutState) => setProject((p) => ({ ...p, layout: next }))
+  const addCurrentToLayout = () => {
+    setProject((p) => {
+      const cur = p.layout ?? defaultLayout()
+      return { ...p, layout: { ...cur, panels: [...cur.panels, createPanel(p)] } }
+    })
+    setAddedFlash(true)
+    setTimeout(() => setAddedFlash(false), 1400)
+  }
+  const loadSample = (next: Project) => setProject((p) => ({ ...next, layout: p.layout }))
+  const editPanel = (panel: LayoutPanel) => {
+    setProject((p) => ({ ...JSON.parse(JSON.stringify(panel.project)), layout: p.layout }))
+    setView('editor')
+  }
+  const modelGroups = useMemo(() => {
+    const map = new Map<string, ModelInfo[]>()
+    for (const m of models) {
+      const cat = m.category || 'Standard'
+      if (!map.has(cat)) map.set(cat, [])
+      map.get(cat)!.push(m)
+    }
+    return [...map.entries()]
+  }, [models])
   const request = useMemo(() => buildRequest(project), [project])
   const requestKey = isXY ? JSON.stringify(request) : ''
   const groupsRequest = useMemo(() => buildGroupsRequest(project), [project])
@@ -197,26 +225,38 @@ export default function App() {
     <div className="app">
       <header className="toolbar">
         <div className="brand">GraphDraw</div>
+        <div className="view-tabs" role="tablist">
+          <button className={view === 'editor' ? 'active' : ''} onClick={() => setView('editor')}>Editor</button>
+          <button className={view === 'layout' ? 'active' : ''} onClick={() => setView('layout')}>
+            Layout{layoutState.panels.length ? ` (${layoutState.panels.length})` : ''}
+          </button>
+        </div>
 
         <section>
           <label>File</label>
           <button onClick={() => {
             const t = project.tableType
-            setProject(blankProject(t === 'column'
+            loadSample(blankProject(t === 'column'
               ? { tableType: t, format: 'replicates', groups: 3, replicates: 1, rows: 6 }
               : { tableType: t, format: 'replicates', groups: 2, replicates: 3, rows: t === 'grouped' ? 3 : 8 }))
+            setView('editor')
           }}>
             New table
           </button>
           <select value="" title="Load example data" onChange={(e) => {
-            if (e.target.value === 'rep') setProject(sampleProject())
-            if (e.target.value === 'sum') setProject(sampleSummaryProject())
-            if (e.target.value === 'col') setProject(sampleColumnProject())
-            if (e.target.value === 'grp') setProject(sampleGroupedProject())
+            if (e.target.value === 'rep') loadSample(sampleProject())
+            if (e.target.value === 'sum') loadSample(sampleSummaryProject())
+            if (e.target.value === 'bind') loadSample(sampleBindingProject())
+            if (e.target.value === 'enz') loadSample(sampleEnzymeProject())
+            if (e.target.value === 'col') loadSample(sampleColumnProject())
+            if (e.target.value === 'grp') loadSample(sampleGroupedProject())
+            setView('editor')
           }}>
             <option value="" disabled>Sample…</option>
             <option value="rep">XY: replicates (dose–response)</option>
             <option value="sum">XY: Mean, SD, N</option>
+            <option value="bind">XY: receptor binding (saturation)</option>
+            <option value="enz">XY: enzyme substrate inhibition</option>
             <option value="col">Column: one-way ANOVA</option>
             <option value="grp">Grouped: two-way ANOVA</option>
           </select>
@@ -235,13 +275,18 @@ export default function App() {
             onChange={(e) => { const f = e.target.files?.[0]; if (f) openProject(f); e.target.value = '' }} />
         </section>
 
+        {view === 'editor' && (<>
         <section>
           <label>Analysis</label>
           {isXY ? (<>
           <select value={project.model} onChange={(e) => set('model', e.target.value)} title={model?.equation}>
             <option value="none">No fit (data only)</option>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>{m.name}</option>
+            {modelGroups.map(([cat, list]) => (
+              <optgroup key={cat} label={cat}>
+                {list.map((m) => (
+                  <option key={m.id} value={m.id}>{m.name}</option>
+                ))}
+              </optgroup>
             ))}
             <option value="custom">User-defined equation…</option>
           </select>
@@ -353,10 +398,14 @@ export default function App() {
           <button onClick={() => exportGraph('svg')}>SVG</button>
           <button onClick={() => exportGraph('pdf')}>PDF</button>
           <button onClick={exportResults} disabled={isXY ? !result || project.model === 'none' : !gresult}>Results CSV</button>
+          <button className="layout-add" onClick={addCurrentToLayout} title="Add current graph as a panel in Multi-Graph Layout">
+            {addedFlash ? 'Added ✓' : '+ Layout'}
+          </button>
         </section>
+        </>)}
       </header>
 
-      {isXY && (project.model === 'custom' || (project.compare === 'models' && project.compareModel === 'custom')) && (
+      {view === 'editor' && isXY && (project.model === 'custom' || (project.compare === 'models' && project.compareModel === 'custom')) && (
         <div className="custom-eq">
           <label>
             Equation
@@ -377,9 +426,19 @@ export default function App() {
       )}
       {engineStatus && <div className="loading"><span className="spinner" />{engineStatus}</div>}
       {error && <div className="error" onClick={() => setError(null)}>{error}</div>}
-      {isXY && model?.note && project.model !== 'none' && <div className="note">ℹ {model.note}</div>}
-      {!isXY && gresult?.plot_error && <div className="note">ℹ {gresult.plot_error}</div>}
+      {view === 'editor' && isXY && model?.note && project.model !== 'none' && <div className="note">ℹ {model.note}</div>}
+      {view === 'editor' && !isXY && gresult?.plot_error && <div className="note">ℹ {gresult.plot_error}</div>}
 
+      {view === 'layout' ? (
+        <LayoutView
+          layout={layoutState}
+          onChange={setLayout}
+          onAddCurrent={addCurrentToLayout}
+          onEditPanel={editPanel}
+          onExportDownload={download}
+          onError={setError}
+        />
+      ) : (
       <main className="panes">
         <div className="pane left">
           <h2>Data table <small>{TABLE_LABELS[project.tableType]} · {project.tableType === 'column' && project.format === 'replicates' ? 'Raw values' : FORMAT_LABELS[project.format]}</small></h2>
@@ -421,6 +480,7 @@ export default function App() {
           {isXY ? <ResultsTable result={result} /> : <GroupResults result={gresult} />}
         </div>
       </main>
+      )}
     </div>
   )
 }
