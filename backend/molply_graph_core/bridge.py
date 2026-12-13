@@ -10,10 +10,8 @@ import base64
 import json
 
 from .analysis import SeriesInput, XYAnalysisRequest, run_xy_analysis
-from .data import read_table, to_grid
 from .models import MODELS, list_models
 from .groups import analyze_groups
-from .plotting import render_groups, render_layout, render_xy
 
 _STYLE_KEYS = {"title", "x_label", "y_label", "band", "x_min", "x_max",
                "y_min", "y_max", "width", "height", "dpi", "x_scale", "y_scale",
@@ -64,12 +62,16 @@ def analyze_json(body_json: str) -> str:
 
 
 def upload_json(content, filename: str) -> str:
+    from .data import read_table, to_grid
+
     if hasattr(content, "to_bytes"):  # Pyodide JsProxy of a Uint8Array
         content = content.to_bytes()
     return json.dumps(to_grid(read_table(bytes(content), filename)))
 
 
 def export_b64(body_json: str) -> str:
+    from .plotting import render_xy
+
     body = json.loads(body_json)
     fmt = body.get("format", "png")
     if fmt not in ("png", "svg", "pdf"):
@@ -85,6 +87,8 @@ def analyze_groups_json(body_json: str) -> str:
 
 
 def export_groups_b64(body_json: str) -> str:
+    from .plotting import render_groups
+
     body = json.loads(body_json)
     fmt = body.get("format", "png")
     if fmt not in ("png", "svg", "pdf"):
@@ -94,6 +98,8 @@ def export_groups_b64(body_json: str) -> str:
 
 
 def export_layout_b64(body_json: str) -> str:
+    from .plotting import render_layout
+
     body = json.loads(body_json)
     fmt = body.get("format", "png")
     if fmt not in ("png", "svg", "pdf"):

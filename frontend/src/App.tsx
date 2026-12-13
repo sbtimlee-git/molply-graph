@@ -1,14 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { api, ENGINE, type AnalysisResult, type GroupResult, type Style, type Band, type ErrorKind, type CompareMode, type ExportFormat, type ModelInfo, type PlotKind, type XTransform } from './api'
-import { subscribeStatus } from './pyodideEngine'
+import { subscribeStatus, warmup } from './pyodideEngine'
 import { DataGrid } from './components/DataGrid'
 import { StylePanel } from './components/StylePanel'
 import { TableSetup } from './components/TableSetup'
-import { GraphView } from './components/GraphView'
 import { ResultsTable } from './components/ResultsTable'
-import { BarGraph } from './components/BarGraph'
 import { GroupResults } from './components/GroupResults'
-import { LayoutView } from './components/LayoutView'
 import {
   alignStyle, blankProject, createPanel, defaultLayout, equationParams, buildGroupsRequest, buildRequest, COLUMN_TESTS,
   defaultGroupName, FORMAT_LABELS, GROUPED_TESTS, parseCell, projectFromGrid, reshape, sampleBindingProject,
@@ -16,6 +13,13 @@ import {
   TABLE_LABELS, withDefaults, type GroupError, type LayoutPanel, type LayoutState, type Project,
 } from './project'
 import './App.css'
+
+const loadGraphView = () => import('./components/GraphView').then((m) => ({ default: m.GraphView }))
+const loadBarGraph = () => import('./components/BarGraph').then((m) => ({ default: m.BarGraph }))
+const loadLayoutView = () => import('./components/LayoutView').then((m) => ({ default: m.LayoutView }))
+const GraphView = lazy(loadGraphView)
+const BarGraph = lazy(loadBarGraph)
+const LayoutView = lazy(loadLayoutView)
 
 function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob)
@@ -34,6 +38,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [view, setView] = useState<'editor' | 'layout'>('editor')
+  const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const projRef = useRef<HTMLInputElement>(null)
@@ -52,6 +57,7 @@ export default function App() {
   const loadSample = (next: Project) => setProject((p) => ({ ...next, layout: p.layout }))
   const editPanel = (panel: LayoutPanel) => {
     setProject((p) => ({ ...JSON.parse(JSON.stringify(panel.project)), layout: p.layout }))
+    setGraphVisible(true)
     setView('editor')
   }
   const modelGroups = useMemo(() => {
@@ -90,16 +96,21 @@ export default function App() {
 
   const [engineStatus, setEngineStatus] = useState<string | null>(null)
 
-  useEffect(() => (ENGINE === 'pyodide' ? subscribeStatus(setEngineStatus) : undefined), [])
-
   useEffect(() => {
+    const unsub = ENGINE === 'pyodide' ? subscribeStatus(setEngineStatus) : undefined
+    // Warm up Python (numpy+scipy) and Plotly JS chunks silently in the background
+    // while the user inspects or edits the data table.
+    if (ENGINE === 'pyodide') warmup()
+    void loadGraphView()
+    void loadBarGraph()
     api.models().then(setModels).catch((e: Error) => setError(`Engine unavailable: ${e.message}`))
+    return unsub
   }, [])
 
-  // Live recalculation (debounced): edit data -> fit -> graph, like Prism.
+  // Live recalculation (debounced): runs once the user clicks "Plot Graph".
   useEffect(() => {
-    if (!isXY || request.series.length === 0) {
-      setResult(null)
+    if (!graphVisible || !isXY || request.series.length === 0) {
+      if (!isXY || request.series.length === 0) setResult(null)
       return
     }
     const ctrl = new AbortController()
@@ -113,19 +124,19 @@ export default function App() {
         })
         .catch((e: Error) => e.name !== 'AbortError' && setError(e.message))
         .finally(() => setBusy(false))
-    }, 300)
+    }, 200)
     return () => {
       clearTimeout(t)
       ctrl.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requestKey])
+  }, [requestKey, graphVisible])
 
   // Column / Grouped: descriptives + test + brackets, same live loop.
   useEffect(() => {
     const empty = groupsRequest.table_type === 'column' ? !groupsRequest.groups?.length : !groupsRequest.datasets?.length
-    if (isXY || empty) {
-      setGresult(null)
+    if (!graphVisible || isXY || empty) {
+      if (isXY || empty) setGresult(null)
       return
     }
     const ctrl = new AbortController()
@@ -139,13 +150,13 @@ export default function App() {
         })
         .catch((e: Error) => e.name !== 'AbortError' && setError(e.message))
         .finally(() => setBusy(false))
-    }, 300)
+    }, 200)
     return () => {
       clearTimeout(t)
       ctrl.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupsKey])
+  }, [groupsKey, graphVisible])
 
   const openData = async (f: File) => {
     try {
@@ -424,20 +435,24 @@ export default function App() {
           </span>
         </div>
       )}
-      {engineStatus && <div className="loading"><span className="spinner" />{engineStatus}</div>}
+      {engineStatus && (graphVisible || view === 'layout') && (
+        <div className="loading"><span className="spinner" />{engineStatus}</div>
+      )}
       {error && <div className="error" onClick={() => setError(null)}>{error}</div>}
-      {view === 'editor' && isXY && model?.note && project.model !== 'none' && <div className="note">ℹ {model.note}</div>}
-      {view === 'editor' && !isXY && gresult?.plot_error && <div className="note">ℹ {gresult.plot_error}</div>}
+      {view === 'editor' && graphVisible && isXY && model?.note && project.model !== 'none' && <div className="note">ℹ {model.note}</div>}
+      {view === 'editor' && graphVisible && !isXY && gresult?.plot_error && <div className="note">ℹ {gresult.plot_error}</div>}
 
       {view === 'layout' ? (
-        <LayoutView
-          layout={layoutState}
-          onChange={setLayout}
-          onAddCurrent={addCurrentToLayout}
-          onEditPanel={editPanel}
-          onExportDownload={download}
-          onError={setError}
-        />
+        <Suspense fallback={<div className="empty">Loading layout…</div>}>
+          <LayoutView
+            layout={layoutState}
+            onChange={setLayout}
+            onAddCurrent={addCurrentToLayout}
+            onEditPanel={editPanel}
+            onExportDownload={download}
+            onError={setError}
+          />
+        </Suspense>
       ) : (
       <main className="panes">
         <div className="pane left">
@@ -446,38 +461,146 @@ export default function App() {
           <DataGrid project={project} onChange={setProject} />
         </div>
         <div className="pane right">
-          <h2>Graph {busy && <small className="busy">updating…</small>}</h2>
-          <div className="labels">
-            <input placeholder="Title" value={project.title} onChange={(e) => set('title', e.target.value)} />
-            <input placeholder="X axis" value={project.xLabel} onChange={(e) => set('xLabel', e.target.value)} />
-            <input placeholder="Y axis" value={project.yLabel} onChange={(e) => set('yLabel', e.target.value)} />
-          </div>
-          <StylePanel
-            style={project.style}
-            seriesNames={project.groups.map((g, i) => g.trim() || defaultGroupName(i))}
-            onChange={(st) => set('style', st)}
-            xy={isXY}
-          >
-            {!isXY && (
-              <label>
-                X labels
-                <select value={project.xRotation} onChange={(e) => set('xRotation', +e.target.value)}>
-                  <option value={0}>Horizontal</option>
-                  <option value={45}>45°</option>
-                  <option value={90}>Vertical</option>
-                </select>
-              </label>
-            )}
-          </StylePanel>
-          {isXY ? (
-            <GraphView result={result} band={project.band} title={project.title} xLabel={project.xLabel}
-              yLabel={project.yLabel} style={graphStyle} />
-          ) : (
-            <BarGraph result={gresult} title={project.title} xLabel={project.xLabel} yLabel={project.yLabel}
-              style={graphStyle} showPoints={project.showPoints} xRotation={project.xRotation} />
-          )}
-          <h2>Results</h2>
-          {isXY ? <ResultsTable result={result} /> : <GroupResults result={gresult} />}
+          {!graphVisible ? (
+            <div className="graph-launch">
+              <h2>Create Graph</h2>
+              <p className="launch-sub">
+                왼쪽 데이터 테이블을 입력·편집한 뒤, 그래프 종류와 분석 모델을 선택하고 <b>Plot Graph</b>를 누르세요.
+              </p>
+              <div className="launch-form">
+                {isXY ? (<>
+                  <label>
+                    Regression model
+                    <select value={project.model} onChange={(e) => set('model', e.target.value)}>
+                      <option value="none">No fit (data only)</option>
+                      {modelGroups.length > 0 ? modelGroups.map(([cat, list]) => (
+                        <optgroup key={cat} label={cat}>
+                          {list.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                        </optgroup>
+                      )) : (
+                        <option value={project.model}>{project.model} (loading full list…)</option>
+                      )}
+                      <option value="custom">User-defined equation…</option>
+                    </select>
+                  </label>
+                  <div className="launch-row">
+                    <label>
+                      X transform
+                      <select value={project.xTransform} onChange={(e) => set('xTransform', e.target.value as XTransform)}>
+                        <option value="none">X as is</option>
+                        <option value="log10">X → log10(X)</option>
+                      </select>
+                    </label>
+                    <label>
+                      Error bars
+                      <select value={project.error} onChange={(e) => set('error', e.target.value as ErrorKind)}>
+                        <option value="sem">Mean ± SEM</option>
+                        <option value="sd">Mean ± SD</option>
+                        <option value="none">Mean only</option>
+                      </select>
+                    </label>
+                    <label>
+                      Band
+                      <select value={project.band} onChange={(e) => set('band', e.target.value as Band)}>
+                        <option value="none">No band</option>
+                        <option value="confidence">95% CI band</option>
+                        <option value="prediction">95% prediction</option>
+                      </select>
+                    </label>
+                  </div>
+                </>) : (<>
+                  <label>
+                    Graph type
+                    <div className="plot-pills">
+                      {([
+                        ['bar', 'Bar graph'],
+                        ['dot', 'Scatter dot'],
+                        ['box', 'Box & whiskers'],
+                        ['violin', 'Violin plot'],
+                      ] as [PlotKind, string][]).map(([id, lbl]) => (
+                        <button key={id} type="button" className={project.plotKind === id ? 'active' : ''}
+                          onClick={() => set('plotKind', id)}>{lbl}</button>
+                      ))}
+                    </div>
+                  </label>
+                  <div className="launch-row">
+                    <label>
+                      Statistical test
+                      <select value={project.test} onChange={(e) => {
+                        const test = e.target.value
+                        setProject((p) => ({
+                          ...p, test,
+                          posthoc: test === 'kruskal' ? (p.posthoc === 'none' ? 'none' : 'dunn')
+                            : p.posthoc === 'dunn' ? 'tukey' : p.posthoc,
+                        }))
+                      }}>
+                        {(project.tableType === 'column' ? COLUMN_TESTS : GROUPED_TESTS).map(([id, label]) => (
+                          <option key={id} value={id}>{label}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Error bars
+                      <select value={project.groupError} onChange={(e) => set('groupError', e.target.value as GroupError)}>
+                        <option value="sem">Mean ± SEM</option>
+                        <option value="sd">Mean ± SD</option>
+                        <option value="ci95">Mean ± 95% CI</option>
+                        <option value="none">Mean only</option>
+                      </select>
+                    </label>
+                  </div>
+                </>)}
+              </div>
+              <button className="plot-btn" onClick={() => setGraphVisible(true)}>
+                Plot Graph ▶
+              </button>
+              <div className={`engine-pill ${engineStatus ? 'warming' : 'ready'}`}>
+                {engineStatus ? (
+                  <><span className="spinner" /> {engineStatus} (테이블 편집 중 백그라운드 준비)</>
+                ) : (
+                  <>✓ Analysis engine ready — 클릭하면 즉시 그려집니다</>
+                )}
+              </div>
+            </div>
+          ) : (<>
+            <h2 className="graph-head">
+              <span>Graph {busy && <small className="busy">updating…</small>}</span>
+              <button className="setup-btn" onClick={() => setGraphVisible(false)}>Graph setup</button>
+            </h2>
+            <div className="labels">
+              <input placeholder="Title" value={project.title} onChange={(e) => set('title', e.target.value)} />
+              <input placeholder="X axis" value={project.xLabel} onChange={(e) => set('xLabel', e.target.value)} />
+              <input placeholder="Y axis" value={project.yLabel} onChange={(e) => set('yLabel', e.target.value)} />
+            </div>
+            <StylePanel
+              style={project.style}
+              seriesNames={project.groups.map((g, i) => g.trim() || defaultGroupName(i))}
+              onChange={(st) => set('style', st)}
+              xy={isXY}
+            >
+              {!isXY && (
+                <label>
+                  X labels
+                  <select value={project.xRotation} onChange={(e) => set('xRotation', +e.target.value)}>
+                    <option value={0}>Horizontal</option>
+                    <option value={45}>45°</option>
+                    <option value={90}>Vertical</option>
+                  </select>
+                </label>
+              )}
+            </StylePanel>
+            <Suspense fallback={<div className="empty">Loading graph…</div>}>
+              {isXY ? (
+                <GraphView result={result} band={project.band} title={project.title} xLabel={project.xLabel}
+                  yLabel={project.yLabel} style={graphStyle} />
+              ) : (
+                <BarGraph result={gresult} title={project.title} xLabel={project.xLabel} yLabel={project.yLabel}
+                  style={graphStyle} showPoints={project.showPoints} xRotation={project.xRotation} />
+              )}
+            </Suspense>
+            <h2>Results</h2>
+            {isXY ? <ResultsTable result={result} /> : <GroupResults result={gresult} />}
+          </>)}
         </div>
       </main>
       )}

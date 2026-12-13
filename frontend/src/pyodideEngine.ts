@@ -55,11 +55,11 @@ let booting: Promise<{ py: Pyodide; bridge: PyProxy }> | null = null
 
 function boot() {
   booting ??= (async () => {
-    setStatus('Loading Python runtime…')
+    setStatus('Warming up Python engine…')
     await loadScript(`${INDEX_URL}pyodide.js`)
     const py = await window.loadPyodide!({ indexURL: INDEX_URL })
-    setStatus('Loading numpy · scipy · pandas · matplotlib… (first visit only)')
-    await py.loadPackage(['numpy', 'scipy', 'pandas', 'matplotlib', 'micropip'])
+    setStatus('Loading numpy · scipy… (first visit only)')
+    await py.loadPackage(['numpy', 'scipy'])
     py.FS.mkdirTree(PKG_DIR)
     for (const [path, src] of Object.entries(sources)) {
       py.FS.writeFile(`${PKG_DIR}/${path.split('/').pop()}`, src)
@@ -76,6 +76,11 @@ function boot() {
   return booting
 }
 
+/** Kick off Pyodide startup quietly in the background while the user edits the data table. */
+export function warmup(): void {
+  boot().catch(() => { /* error is surfaced via status / next API call */ })
+}
+
 /** Turn a Python traceback into its final "ValueError: ..." line. */
 async function call<T>(fn: (b: PyProxy, py: Pyodide) => Promise<T> | T): Promise<T> {
   const { bridge, py } = await boot()
@@ -87,7 +92,33 @@ async function call<T>(fn: (b: PyProxy, py: Pyodide) => Promise<T> | T): Promise
   }
 }
 
+let matplotlibReady: Promise<void> | null = null
+let pandasReady: Promise<void> | null = null
 let openpyxlReady: Promise<unknown> | null = null
+
+function ensureMatplotlib(py: Pyodide): Promise<void> {
+  matplotlibReady ??= (async () => {
+    setStatus('Loading matplotlib for export… (first export only)')
+    try {
+      await py.loadPackage(['matplotlib'])
+    } finally {
+      setStatus(null)
+    }
+  })()
+  return matplotlibReady
+}
+
+function ensurePandas(py: Pyodide): Promise<void> {
+  pandasReady ??= (async () => {
+    setStatus('Loading pandas for file import…')
+    try {
+      await py.loadPackage(['pandas'])
+    } finally {
+      setStatus(null)
+    }
+  })()
+  return pandasReady
+}
 
 export const pyodideEngine = {
   models: () => call((b) => JSON.parse(b.models_json() as string) as ModelInfo[]),
@@ -95,8 +126,17 @@ export const pyodideEngine = {
   upload: async (file: File) => {
     const buf = new Uint8Array(await file.arrayBuffer())
     return call(async (b, py) => {
+      await ensurePandas(py)
       if (/\.xls[xm]?$/i.test(file.name)) {
-        openpyxlReady ??= py.runPythonAsync("import micropip; await micropip.install('openpyxl')")
+        openpyxlReady ??= (async () => {
+          setStatus('Loading Excel reader (openpyxl)…')
+          try {
+            await py.loadPackage(['micropip'])
+            await py.runPythonAsync("import micropip; await micropip.install('openpyxl')")
+          } finally {
+            setStatus(null)
+          }
+        })()
         await openpyxlReady
       }
       return JSON.parse(b.upload_json(buf, file.name) as string) as Grid
@@ -107,16 +147,25 @@ export const pyodideEngine = {
     call((b) => JSON.parse(b.analyze_json(JSON.stringify(req)) as string) as AnalysisResult),
 
   export: (req: AnalyzeRequest, style: Style, format: ExportFormat) =>
-    call((b) => toBlob(b.export_b64(JSON.stringify({ ...req, style, format })) as string, format)),
+    call(async (b, py) => {
+      await ensureMatplotlib(py)
+      return toBlob(b.export_b64(JSON.stringify({ ...req, style, format })) as string, format)
+    }),
 
   analyzeGroups: (req: GroupsRequest, _signal?: AbortSignal) =>
     call((b) => JSON.parse(b.analyze_groups_json(JSON.stringify(req)) as string) as GroupResult),
 
   exportGroups: (req: GroupsRequest, style: Style, format: ExportFormat) =>
-    call((b) => toBlob(b.export_groups_b64(JSON.stringify({ ...req, style, format })) as string, format)),
+    call(async (b, py) => {
+      await ensureMatplotlib(py)
+      return toBlob(b.export_groups_b64(JSON.stringify({ ...req, style, format })) as string, format)
+    }),
 
   exportLayout: (req: ExportLayoutRequest) =>
-    call((b) => toBlob(b.export_layout_b64(JSON.stringify(req)) as string, req.format)),
+    call(async (b, py) => {
+      await ensureMatplotlib(py)
+      return toBlob(b.export_layout_b64(JSON.stringify(req)) as string, req.format)
+    }),
 }
 
 function toBlob(b64: string, format: ExportFormat): Blob {

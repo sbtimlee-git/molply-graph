@@ -3,13 +3,18 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-import pandas as pd
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
-def read_table(content: bytes, filename: str) -> pd.DataFrame:
+def read_table(content: bytes, filename: str) -> "pd.DataFrame":
     """Load CSV / TSV / XLSX bytes into a DataFrame (first row = header)."""
+    import pandas as pd
+
     ext = Path(filename).suffix.lower()
     buf = io.BytesIO(content)
     if ext in (".xlsx", ".xlsm", ".xls"):
@@ -23,8 +28,10 @@ def read_table(content: bytes, filename: str) -> pd.DataFrame:
     return df
 
 
-def to_grid(df: pd.DataFrame) -> dict:
+def to_grid(df: "pd.DataFrame") -> dict:
     """DataFrame -> {"columns": [...], "rows": [[float | None]]} (non-numeric -> None)."""
+    import pandas as pd
+
     num = df.apply(pd.to_numeric, errors="coerce")
     rows = [[None if pd.isna(v) else float(v) for v in r] for r in num.itertuples(index=False)]
     return {"columns": list(df.columns), "rows": rows}
