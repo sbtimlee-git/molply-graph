@@ -9,6 +9,6 @@ export default defineConfig({
   server: {
     host: true,
     proxy: { '/api': 'http://127.0.0.1:8000' },
-    fs: { allow: ['..'] }, // the Pyodide engine bundles ../backend/graphdraw_core/*.py
+    fs: { allow: ['..'] }, // the Pyodide engine bundles ../backend/molply_graph_core/*.py
   },
 })

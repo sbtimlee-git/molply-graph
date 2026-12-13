@@ -159,7 +159,7 @@ export default function App() {
   const openProject = async (f: File) => {
     try {
       const p = JSON.parse(await f.text()) as Project
-      if (p.version !== 2 || !Array.isArray(p.rows) || !Array.isArray(p.groups)) throw new Error('Not a GraphDraw project file')
+      if (p.version !== 2 || !Array.isArray(p.rows) || !Array.isArray(p.groups)) throw new Error('Not a MolPly-Graph project file')
       setProject(withDefaults(p))
     } catch (e) {
       setError((e as Error).message)
@@ -224,7 +224,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="toolbar">
-        <div className="brand">GraphDraw</div>
+        <div className="brand">MolPly-Graph</div>
         <div className="view-tabs" role="tablist">
           <button className={view === 'editor' ? 'active' : ''} onClick={() => setView('editor')}>Editor</button>
           <button className={view === 'layout' ? 'active' : ''} onClick={() => setView('layout')}>
@@ -264,7 +264,7 @@ export default function App() {
           <button onClick={() => projRef.current?.click()}>Open project</button>
           <button
             onClick={() =>
-              download(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), 'project.graphdraw.json')
+              download(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), 'project.molply-graph.json')
             }
           >
             Save project

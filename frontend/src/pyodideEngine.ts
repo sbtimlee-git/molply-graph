@@ -1,13 +1,13 @@
-// Serverless engine: runs the *same* Python core (backend/graphdraw_core) inside
+// Serverless engine: runs the *same* Python core (backend/molply_graph_core) inside
 // the browser with Pyodide, so the app can be hosted as static files
 // (GitHub Pages). The .py sources are bundled at build time.
 import type { AnalysisResult, AnalyzeRequest, ExportFormat, ExportLayoutRequest, Grid, GroupResult, GroupsRequest, ModelInfo, Style } from './api'
 
 const PYODIDE_VERSION = '314.0.8'
 const INDEX_URL = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
-const PKG_DIR = '/home/pyodide/graphdraw_core'
+const PKG_DIR = '/home/pyodide/molply_graph_core'
 
-const sources = import.meta.glob('../../backend/graphdraw_core/*.py', {
+const sources = import.meta.glob('../../backend/molply_graph_core/*.py', {
   query: '?raw',
   import: 'default',
   eager: true,
@@ -65,9 +65,9 @@ function boot() {
       py.FS.writeFile(`${PKG_DIR}/${path.split('/').pop()}`, src)
     }
     setStatus('Starting analysis engine…')
-    await py.runPythonAsync('import sys; sys.path.insert(0, "/home/pyodide"); import graphdraw_core.bridge')
+    await py.runPythonAsync('import sys; sys.path.insert(0, "/home/pyodide"); import molply_graph_core.bridge')
     setStatus(null)
-    return { py, bridge: py.pyimport('graphdraw_core.bridge') }
+    return { py, bridge: py.pyimport('molply_graph_core.bridge') }
   })().catch((e: Error) => {
     setStatus(`Engine failed to start: ${e.message}`)
     booting = null

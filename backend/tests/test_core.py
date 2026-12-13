@@ -2,9 +2,9 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-import graphdraw_core as core
+import molply_graph_core as core
 from api.main import app
-from graphdraw_core.models import four_pl
+from molply_graph_core.models import four_pl
 
 rng = np.random.default_rng(0)
 
@@ -76,7 +76,7 @@ def test_bridge_matches_api():
     import base64
     import json
 
-    from graphdraw_core import bridge
+    from molply_graph_core import bridge
 
     body = {"x": [1, 2, 3, 4, 5], "series": [{"name": "A", "Y": [[2.1], [3.9], [6.2], [7.8], [10.1]]}],
             "model": "linear"}
@@ -140,7 +140,7 @@ def test_4pl_raw_matches_log_form():
 
 
 # ------------------------------------------------------------ v0.3 statistics
-from graphdraw_core.groups import analyze_groups  # noqa: E402
+from molply_graph_core.groups import analyze_groups  # noqa: E402
 from scipy import stats as sps  # noqa: E402
 
 GROUPS = [[1, 2, 3, 2.5, 2.2], [3, 4, 5, 4.4], [6, 7, 6.5, 8, 7.1, 6.8]]
@@ -234,8 +234,8 @@ def test_groups_api_and_export():
 
 
 # ---------------------------------------------------------------- v0.4: custom equations & model comparison
-from graphdraw_core.compare import aicc, compare_two  # noqa: E402
-from graphdraw_core.custom import EquationError, custom_model, parse_equation  # noqa: E402
+from molply_graph_core.compare import aicc, compare_two  # noqa: E402
+from molply_graph_core.custom import EquationError, custom_model, parse_equation  # noqa: E402
 
 
 def test_custom_equation_matches_builtin():
@@ -486,7 +486,7 @@ def test_multi_graph_layout_export():
     import base64, json
     from fastapi.testclient import TestClient
     from api.main import app
-    from graphdraw_core.bridge import export_layout_b64
+    from molply_graph_core.bridge import export_layout_b64
 
     xy_req = {
         "x": [0.5, 1, 2, 4, 8, 16, 32],

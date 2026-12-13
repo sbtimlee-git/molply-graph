@@ -1,4 +1,4 @@
-"""FastAPI layer — a thin HTTP wrapper around graphdraw_core (no math here)."""
+"""FastAPI layer — a thin HTTP wrapper around molply_graph_core (no math here)."""
 from __future__ import annotations
 
 from typing import Literal
@@ -8,9 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
 
-import graphdraw_core as core
+import molply_graph_core as core
 
-app = FastAPI(title="GraphDraw API", version="0.1.0")
+app = FastAPI(title="MolPly-Graph API", version="0.6.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 

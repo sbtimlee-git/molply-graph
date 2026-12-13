@@ -1,4 +1,4 @@
-"""graphdraw_core — UI-agnostic analysis engine (shared by web and desktop)."""
+"""molply_graph_core — UI-agnostic analysis engine (shared by web and desktop)."""
 from .analysis import SeriesInput, XYAnalysisRequest, run_xy_analysis
 from .data import read_table, summarize_replicates, to_grid, transform_x
 from .fitting import FitError, FitResult, fit_model

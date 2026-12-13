@@ -59,7 +59,7 @@ export interface SeriesResult {
   comparison?: ModelComparison
 }
 
-/** Extra sum-of-squares F test + AICc (see graphdraw_core/compare.py). */
+/** Extra sum-of-squares F test + AICc (see molply_graph_core/compare.py). */
 export interface ComparisonCommon {
   n: number
   f: Num
