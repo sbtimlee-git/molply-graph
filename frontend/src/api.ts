@@ -1,6 +1,7 @@
 // Typed client for the analysis engine. In desktop mode the HTTP calls go to
 // the bundled local sidecar, so nothing here needs to change.
 import { pyodideEngine } from './pyodideEngine'
+import { tsEngine } from './engine/tsEngine'
 
 const BASE = import.meta.env.VITE_API_BASE ?? ''
 
@@ -334,7 +335,11 @@ export interface GroupResult {
   y_extent: number | null
 }
 
-// VITE_ENGINE=pyodide -> Python core runs in the browser (GitHub Pages build).
-// Otherwise -> FastAPI server (local dev, or the desktop sidecar).
-export const ENGINE: 'http' | 'pyodide' = import.meta.env.VITE_ENGINE === 'pyodide' ? 'pyodide' : 'http'
-export const api = ENGINE === 'pyodide' ? pyodideEngine : httpEngine
+// VITE_ENGINE=ts      -> Pure TypeScript instant engine (GitHub Pages default, zero Pyodide).
+// VITE_ENGINE=pyodide -> Python core runs in browser via Pyodide.
+// Otherwise           -> FastAPI server (local dev, or desktop sidecar).
+export const ENGINE: 'ts' | 'http' | 'pyodide' =
+  import.meta.env.VITE_ENGINE === 'ts' ? 'ts'
+    : import.meta.env.VITE_ENGINE === 'pyodide' ? 'pyodide'
+      : 'http'
+export const api = ENGINE === 'ts' ? tsEngine : ENGINE === 'pyodide' ? pyodideEngine : httpEngine

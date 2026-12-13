@@ -3,13 +3,13 @@
 스프레드시트 데이터를 GraphPad Prism 스타일 그래프로 그리고 추세선(회귀)을 피팅하는 웹앱입니다.
 이후 Tauri로 감싸 데스크톱 앱으로 전환할 수 있도록 **엔진 / API / UI** 를 분리했습니다.
 
-**▶ Live demo: https://sbtimlee-git.github.io/molply-graph/** (설치·서버 불필요, 첫 접속 시 Python 엔진 로딩 10~30초)
+**▶ Live demo: https://sbtimlee-git.github.io/molply-graph/** (설치·서버 불필요, 순수 TypeScript 엔진으로 **1초 미만** 즉시 실행)
 
-### 두 가지 실행 엔진 (같은 Python 코드)
+### 실행 엔진
 | 모드 | 빌드 | 동작 |
 |---|---|---|
-| `http` (기본) | `npm run dev` | React → FastAPI → `molply_graph_core` |
-| `pyodide` | `VITE_ENGINE=pyodide` | 브라우저 안에서 Pyodide(WebAssembly)로 `molply_graph_core` 실행 → GitHub Pages 정적 호스팅 |
+| `ts` (공개 웹 기본) | `VITE_ENGINE=ts` | 브라우저 네이티브 순수 TypeScript 엔진 (`frontend/src/engine/`) → GitHub Pages 무서버 즉시 실행 (< 1초) |
+| `http` (로컬/데스크톱) | `npm run dev` | React → FastAPI → `molply_graph_core` (Python `scipy`/`statsmodels` 교차검증 레퍼런스) |
 
 배포: `./scripts/deploy-pages.sh` (gh-pages 브랜치로 푸시)
 

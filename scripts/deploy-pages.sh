@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../frontend"
 REPO_URL=$(git -C .. remote get-url origin)
 REPO_NAME=$(basename -s .git "$REPO_URL")
 
-VITE_ENGINE=pyodide VITE_BASE="/${REPO_NAME}/" npm run build
+VITE_ENGINE=ts VITE_BASE="/${REPO_NAME}/" npm run build
 touch dist/.nojekyll
 
 TMP=$(mktemp -d)
