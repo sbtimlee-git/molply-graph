@@ -3,8 +3,8 @@ import Plotly from 'plotly.js-dist-min'
 import type { ExportFormat } from '../api'
 import { exportSvgAs } from '../engine/export'
 import {
-  computeSynergy, renderSynergyToSvg, sampleSynergyState,
-  type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyState,
+  computeSynergy, importSynergyFile, renderSynergyToSvg, sampleSynergyState, sampleSynergyTriplicateState,
+  type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
 } from '../engine/synergy'
 
 interface Props {
@@ -28,13 +28,17 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
   const [nRows, setNRows] = useState(state.rowDoses.length)
   const [nCols, setNCols] = useState(state.colDoses.length)
   const plotRef = useRef<HTMLDivElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     setNRows(state.rowDoses.length)
     setNCols(state.colDoses.length)
   }, [state.rowDoses.length, state.colDoses.length])
 
+  const activeIdx = Math.min(Math.max(0, state.activePlate), Math.max(0, state.plates.length - 1))
+  const activePlate: SynergyPlate = state.plates[activeIdx] ?? { name: 'Rep 1', raw: [], blanks: [] }
   const result = useMemo(() => computeSynergy(state), [state])
+  const multiRep = result.nReplicates > 1
 
   // Render Plotly 2D Heatmap or 3D Surface
   useEffect(() => {
@@ -53,10 +57,12 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       const annotations: Partial<Plotly.Annotations>[] = []
       z.forEach((row, r) => row.forEach((v, c) => {
         if (!Number.isFinite(v)) return
+        const sd = result.viabilitySd[r][c]
+        const text = multiRep && sd !== null && sd > 0 ? `${v.toFixed(1)}<br><sub>±${sd.toFixed(1)}</sub>` : v.toFixed(1)
         annotations.push({
-          x: c, y: r, text: v.toFixed(1),
+          x: c, y: r, text,
           showarrow: false,
-          font: { size: 11, color: v < 40 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
+          font: { size: multiRep ? 10.5 : 11, color: v < 40 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
         })
       }))
       Plotly.react(el, [{
@@ -66,7 +72,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
         hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>Viability: %{z:.1f}%<extra></extra>`,
         customdata: yLabels.map((yl) => xLabels.map((xl) => [yl, xl])),
       } as unknown as Plotly.Data], {
-        title: { text: `${state.title || 'Dose–response'} — % Viability`, font: { size: 15, color: '#0f172a' } },
+        title: { text: `${state.title || 'Dose–response'} — % Viability${multiRep ? ` (n=${result.nReplicates})` : ''}`, font: { size: 15, color: '#0f172a' } },
         xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
         yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
         annotations,
@@ -98,15 +104,17 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       return
     }
 
-    // Default: 2D annotated diverging Synergy Heatmap (exact match to user's Image 4)
+    // 2D annotated diverging Synergy Heatmap
     const annotations: Partial<Plotly.Annotations>[] = []
     z.forEach((row, r) => row.forEach((v, c) => {
       if (!Number.isFinite(v)) return
+      const sd = result.synergySd[r][c]
       const dark = Math.abs(v / absMax) > 0.55
+      const text = multiRep && sd !== null && sd > 0 ? `<b>${v.toFixed(1)}</b><br><sub>±${sd.toFixed(1)}</sub>` : v.toFixed(1)
       annotations.push({
-        x: c, y: r, text: v.toFixed(1),
+        x: c, y: r, text,
         showarrow: false,
-        font: { size: 11.5, color: dark ? '#ffffff' : '#1e293b', family: 'Arial, sans-serif' },
+        font: { size: multiRep ? 10.5 : 11.5, color: dark ? '#ffffff' : '#1e293b', family: 'Arial, sans-serif' },
       })
     }))
 
@@ -114,8 +122,12 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       type: 'heatmap', z, x: xIdx, y: yIdx,
       colorscale: synColorscale, zmin: -absMax, zmax: absMax, zmid: 0,
       colorbar: { title: { text: 'Synergy Score (%)' }, thickness: 14 },
-      hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>Synergy: %{z:.2f}%<extra></extra>`,
-      customdata: yLabels.map((yl) => xLabels.map((xl) => [yl, xl])),
+      hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>Synergy: %{customdata[2]}<extra></extra>`,
+      customdata: yLabels.map((yl, r) => xLabels.map((xl, c) => {
+        const v = result.synergy[r][c], sd = result.synergySd[r][c]
+        const txt = v === null ? '—' : (multiRep && sd !== null ? `${v.toFixed(2)} ± ${sd.toFixed(2)}%` : `${v.toFixed(2)}%`)
+        return [yl, xl, txt]
+      })),
     } as unknown as Plotly.Data], {
       title: { text: state.title || `${state.drugRow} × ${state.drugCol}`, font: { size: 15, color: '#0f172a' } },
       xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
@@ -124,29 +136,50 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       margin: { l: 74, r: 24, t: 48, b: 60 },
       paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
     }, { responsive: true, displaylogo: false })
-  }, [state, result, plotMode])
+  }, [state, result, plotMode, multiRep])
 
   const setField = <K extends keyof SynergyState>(k: K, v: SynergyState[K]) => onChange({ ...state, [k]: v })
 
+  const updateActivePlate = (patch: Partial<SynergyPlate>) => {
+    const plates = state.plates.map((pl, idx) => (idx === activeIdx ? { ...pl, ...patch } : pl))
+    onChange({ ...state, plates })
+  }
+
   const updateCell = (r: number, c: number, val: string) => {
-    const raw = state.raw.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? val : v)) : row))
-    onChange({ ...state, raw })
+    const raw = activePlate.raw.map((row, ri) => (ri === r ? row.map((v, ci) => (ci === c ? val : v)) : row))
+    updateActivePlate({ raw })
   }
 
   const updateBlank = (r: number, val: string) => {
-    const blanks = state.blanks.map((v, ri) => (ri === r ? val : v))
-    onChange({ ...state, blanks })
+    const blanks = activePlate.blanks.map((v, ri) => (ri === r ? val : v))
+    updateActivePlate({ blanks })
   }
 
-  // Excel multi-cell paste support into raw matrix (including overflow into blank column!)
+  const addReplicate = () => {
+    const R = state.rowDoses.length, C = state.colDoses.length
+    const next: SynergyPlate = {
+      name: `Rep ${state.plates.length + 1}`,
+      raw: Array.from({ length: R }, () => new Array(C).fill('')),
+      blanks: new Array(R).fill(''),
+    }
+    onChange({ ...state, plates: [...state.plates, next], activePlate: state.plates.length })
+    setStep('raw')
+  }
+
+  const removeReplicate = (idx: number) => {
+    if (state.plates.length <= 1) return
+    const plates = state.plates.filter((_, i) => i !== idx)
+    onChange({ ...state, plates, activePlate: Math.min(activeIdx, plates.length - 1) })
+  }
+
   const handlePaste = (r0: number, c0: number, e: React.ClipboardEvent) => {
     const text = e.clipboardData.getData('text/plain')
     if (!text.includes('\t') && !text.includes('\n')) return
     e.preventDefault()
     const grid = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd().split('\n').map((l) => l.split('\t'))
     const R = state.rowDoses.length, C = state.colDoses.length
-    const raw = state.raw.map((row) => [...row])
-    const blanks = [...state.blanks]
+    const raw = activePlate.raw.map((row) => [...row])
+    const blanks = [...activePlate.blanks]
     grid.forEach((line, dr) => {
       const r = r0 + dr
       if (r >= R) return
@@ -156,7 +189,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
         else if (c === C && state.blankMode === 'row') blanks[r] = cell.trim()
       })
     })
-    onChange({ ...state, raw, blanks })
+    updateActivePlate({ raw, blanks })
   }
 
   const applyShape = () => {
@@ -164,9 +197,22 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
     const C = Math.max(2, Math.min(24, Math.round(nCols) || 2))
     const rowDoses = Array.from({ length: R }, (_, r) => state.rowDoses[r] ?? String(r === 0 ? 0 : r))
     const colDoses = Array.from({ length: C }, (_, c) => state.colDoses[c] ?? String(c === 0 ? 0 : c))
-    const raw = Array.from({ length: R }, (_, r) => Array.from({ length: C }, (_, c) => state.raw[r]?.[c] ?? ''))
-    const blanks = Array.from({ length: R }, (_, r) => state.blanks[r] ?? '')
-    onChange({ ...state, rowDoses, colDoses, raw, blanks })
+    const plates = state.plates.map((pl) => ({
+      ...pl,
+      raw: Array.from({ length: R }, (_, r) => Array.from({ length: C }, (_, c) => pl.raw[r]?.[c] ?? '')),
+      blanks: Array.from({ length: R }, (_, r) => pl.blanks[r] ?? ''),
+    }))
+    onChange({ ...state, rowDoses, colDoses, plates })
+  }
+
+  const handleFileImport = async (f: File) => {
+    try {
+      const next = await importSynergyFile(f, state)
+      onChange(next)
+      setStep('raw')
+    } catch (e) {
+      onError((e as Error).message)
+    }
   }
 
   const exportHeatmap = async (format: ExportFormat) => {
@@ -189,9 +235,11 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       mat.forEach((row, r) => lines.push([state.rowDoses[r], ...row.map((v) => (v === null ? '' : v.toFixed(dec)))].map(q).join(',')))
       lines.push('')
     }
-    dump('Blank Subtracted', result.blankSubtracted, 4)
-    dump('% Viability', result.viabilityPct, 4)
-    dump(`Synergy Score (${state.method.toUpperCase()}, %)`, result.synergy, 2)
+    dump(`% Viability (${multiRep ? `Mean of ${result.nReplicates} reps` : 'Rep 1'})`, result.viabilityPct, 4)
+    if (multiRep) dump('% Viability SD', result.viabilitySd, 4)
+    dump(`Synergy Score (${state.method.toUpperCase()}, %${multiRep ? ' Mean' : ''})`, result.synergy, 2)
+    if (multiRep) dump(`Synergy Score SD (${state.method.toUpperCase()})`, result.synergySd, 2)
+    result.perPlate.forEach((pl) => dump(`Synergy (${pl.name})`, pl.synergy, 2))
     onDownload(new Blob([lines.join('\n')], { type: 'text/csv' }), 'synergy_results.csv')
   }
 
@@ -238,7 +286,13 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
           <button onClick={applyShape}>Apply</button>
         </label>
         <div className="layout-actions">
-          <button onClick={() => onChange(sampleSynergyState())}>Sample (PKC412 × CBS201133)</button>
+          <button onClick={() => fileRef.current?.click()} title="Import CSV/TSV or multi-sheet XLSX (each sheet = 1 replicate)">
+            Import CSV/XLSX
+          </button>
+          <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileImport(f); e.target.value = '' }} />
+          <button onClick={() => onChange(sampleSynergyState())}>Sample (1 Rep)</button>
+          <button onClick={() => onChange(sampleSynergyTriplicateState())}>Sample (3 Reps)</button>
           <span className="sep" />
           <button className="primary" onClick={() => exportHeatmap('png')}>PNG</button>
           <button onClick={() => exportHeatmap('svg')}>SVG</button>
@@ -258,12 +312,25 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
             <label>Unit <input value={state.colUnit} onChange={(e) => setField('colUnit', e.target.value)} style={{ width: 54 }} /></label>
           </div>
 
+          <div className="rep-bar">
+            <span className="rep-label">Plates:</span>
+            {state.plates.map((pl, idx) => (
+              <span key={idx} className={`rep-chip ${idx === activeIdx ? 'active' : ''}`}>
+                <button type="button" className="rep-sel" onClick={() => setField('activePlate', idx)}>{pl.name}</button>
+                {state.plates.length > 1 && (
+                  <button type="button" className="rep-del" title="Remove replicate" onClick={() => removeReplicate(idx)}>×</button>
+                )}
+              </span>
+            ))}
+            <button type="button" className="rep-add" onClick={addReplicate}>+ Rep</button>
+          </div>
+
           <div className="step-tabs">
             {([
-              ['raw', '1. Raw + Blank'],
-              ['blank', '2. Blank Subtracted'],
-              ['viab', '3. % Viability'],
-              ['syn', '4. Synergy Matrix'],
+              ['raw', `1. Raw + Blank (${activePlate.name})`],
+              ['blank', `2. Blank Sub. (${activePlate.name})`],
+              ['viab', multiRep ? `3. % Viability (Mean ± SD)` : '3. % Viability'],
+              ['syn', multiRep ? `4. Synergy (Mean ± SD)` : '4. Synergy Matrix'],
             ] as [StepTab, string][]).map(([id, lbl]) => (
               <button key={id} className={step === id ? 'active' : ''} onClick={() => setStep(id)}>{lbl}</button>
             ))}
@@ -289,7 +356,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
                   </tr>
                 </thead>
                 <tbody>
-                  {state.raw.map((row, r) => (
+                  {activePlate.raw.map((row, r) => (
                     <tr key={r}>
                       <td className="dose-cell">
                         <input value={state.rowDoses[r] ?? ''} onChange={(e) => {
@@ -305,7 +372,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
                       ))}
                       {(state.blankMode === 'row' || state.blankMode === 'mean') && (
                         <td className="blank-cell">
-                          <input value={state.blanks[r] ?? ''} onChange={(e) => updateBlank(r, e.target.value)} />
+                          <input value={activePlate.blanks[r] ?? ''} onChange={(e) => updateBlank(r, e.target.value)} />
                         </td>
                       )}
                     </tr>
@@ -325,10 +392,17 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
                     <tr key={r}>
                       <td className="dose-cell">{state.rowDoses[r]}</td>
                       {row.map((v, c) => {
+                        const sd = step === 'viab' ? result.viabilitySd[r][c] : step === 'syn' ? result.synergySd[r][c] : null
                         const cls = step === 'syn' && v !== null
                           ? (v >= 5 ? 'cell-pos' : v <= -5 ? 'cell-neg' : '')
                           : ''
-                        return <td key={c} className={cls}>{fmt(v, step === 'blank' ? 4 : step === 'viab' ? 2 : 1)}</td>
+                        const dec = step === 'blank' ? 4 : step === 'viab' ? 1 : 1
+                        return (
+                          <td key={c} className={cls}>
+                            {fmt(v, dec)}
+                            {multiRep && sd !== null && sd > 0 && <small className="cell-sd"> ±{sd.toFixed(1)}</small>}
+                          </td>
+                        )
                       })}
                     </tr>
                   ))}
@@ -336,7 +410,9 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
               </table>
             )}
           </div>
-          <p className="hint-sm">Excel에서 raw 데이터(+ blank 열 포함)를 복사해 첫 셀에 바로 붙여넣기(Ctrl+V) 할 수 있습니다.</p>
+          <p className="hint-sm">
+            Excel에서 raw 데이터(+ blank 열 포함)를 복사해 바로 붙여넣기(Ctrl+V)하거나, 시트별 반복 플레이트가 담긴 <b>.xlsx</b> 파일을 Import할 수 있습니다.
+          </p>
         </div>
 
         <div className="pane right">
@@ -352,13 +428,19 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
 
           <div className="syn-kpis">
             <div className={`syn-kpi ${scoreClass}`}>
-              <small>Mean Synergy ({state.method.toUpperCase()})</small>
-              <strong>{result.meanScore !== null ? `${result.meanScore >= 0 ? '+' : ''}${result.meanScore.toFixed(2)}` : '—'}</strong>
+              <small>Mean Synergy ({state.method.toUpperCase()}{multiRep ? `, n=${result.nReplicates}` : ''})</small>
+              <strong>
+                {result.meanScore !== null ? `${result.meanScore >= 0 ? '+' : ''}${result.meanScore.toFixed(2)}` : '—'}
+                {multiRep && result.meanScoreSd !== null ? ` ± ${result.meanScoreSd.toFixed(2)}` : ''}
+              </strong>
               <span>{result.interpretation}</span>
             </div>
             <div className="syn-kpi">
               <small>Peak Synergy</small>
-              <strong>{result.maxScore ? `+${result.maxScore.value.toFixed(1)}` : '—'}</strong>
+              <strong>
+                {result.maxScore ? `+${result.maxScore.value.toFixed(1)}` : '—'}
+                {multiRep && result.maxScore?.sd ? ` ± ${result.maxScore.sd.toFixed(1)}` : ''}
+              </strong>
               <span>{result.maxScore ? `${result.maxScore.rowDose} × ${result.maxScore.colDose}` : '—'}</span>
             </div>
             <div className="syn-kpi">

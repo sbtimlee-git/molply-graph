@@ -205,6 +205,17 @@ button.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.1); }
 .syn-kpi.syn-neg { background: #eff6ff; border-color: #bfdbfe; }
 .syn-kpi.syn-neg strong { color: #1d4ed8; }
 .syn-plot { height: 470px; }
+.rep-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+.rep-label { font-size: 12px; font-weight: 600; color: #475569; }
+.rep-chip { display: inline-flex; align-items: center; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; overflow: hidden; }
+.rep-chip.active { border-color: #1f4fe0; background: #eff6ff; }
+.rep-sel { border: none; background: transparent; padding: 4px 8px; font-size: 12px; font-weight: 600; color: #334155; cursor: pointer; }
+.rep-chip.active .rep-sel { color: #1d4ed8; }
+.rep-del { border: none; border-left: 1px solid #e2e8f0; background: transparent; padding: 4px 6px; font-size: 12px; color: #64748b; cursor: pointer; }
+.rep-del:hover { background: #fee2e2; color: #b91c1c; }
+.rep-add { padding: 4px 9px; border: 1px dashed #94a3b8; border-radius: 6px; background: #f8fafc; font-size: 12px; font-weight: 600; color: #1f4fe0; cursor: pointer; }
+.cell-sd { font-size: 10px; opacity: 0.72; font-weight: 400; }
+
 
 
 
