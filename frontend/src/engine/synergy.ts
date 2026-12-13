@@ -59,7 +59,12 @@ function fitSingleAgent(doses: number[], inhib: (number | null)[]): {
   }
   if (xs.length >= 4) {
     try {
-      const fit = fitModel(MODELS['4pl'], xs, ys)
+      const minX = Math.min(...xs), maxX = Math.max(...xs)
+      const bounded4PL = {
+        ...MODELS['4pl'],
+        bounds: [[0, 80, minX - 2, 0.2], [20, 110, maxX + 2, 8]] as [number[], number[]],
+      }
+      const fit = fitModel(bounded4PL, xs, ys)
       const p: Record<string, number> = {}
       fit.params.forEach((q) => { p[q.name] = q.value ?? 0 })
       const ec50 = Math.pow(10, p.LogEC50)

@@ -42,6 +42,11 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
     if (!el) return
     const xLabels = state.colDoses.map((d, i) => d || String(result.colDoses[i]))
     const yLabels = state.rowDoses.map((d, i) => d || String(result.rowDoses[i]))
+    const xIdx = xLabels.map((_, i) => i)
+    const yIdx = yLabels.map((_, i) => i)
+    const synColorscale: [number, string][] = [
+      [0, '#08306b'], [0.25, '#4292c6'], [0.5, '#f7f7f7'], [0.75, '#ef6548'], [1, '#67001f'],
+    ]
 
     if (plotMode === 'viab2d') {
       const z = result.viabilityPct.map((row) => row.map((v) => v ?? NaN))
@@ -49,20 +54,21 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       z.forEach((row, r) => row.forEach((v, c) => {
         if (!Number.isFinite(v)) return
         annotations.push({
-          x: xLabels[c], y: yLabels[r], text: v.toFixed(1),
+          x: c, y: r, text: v.toFixed(1),
           showarrow: false,
           font: { size: 11, color: v < 40 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
         })
       }))
       Plotly.react(el, [{
-        type: 'heatmap', z, x: xLabels, y: yLabels,
+        type: 'heatmap', z, x: xIdx, y: yIdx,
         colorscale: 'YlGnBu', zmin: 0, zmax: 100, reversescale: true,
         colorbar: { title: { text: 'Viability (%)' }, thickness: 14 },
-        hovertemplate: `${state.drugRow}: %{y}<br>${state.drugCol}: %{x}<br>Viability: %{z:.1f}%<extra></extra>`,
-      }], {
+        hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>Viability: %{z:.1f}%<extra></extra>`,
+        customdata: yLabels.map((yl) => xLabels.map((xl) => [yl, xl])),
+      } as unknown as Plotly.Data], {
         title: { text: `${state.title || 'Dose–response'} — % Viability`, font: { size: 15, color: '#0f172a' } },
-        xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, type: 'category', side: 'bottom' },
-        yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, type: 'category', autorange: 'reversed' },
+        xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+        yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
         annotations,
         margin: { l: 74, r: 24, t: 48, b: 60 },
         paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
@@ -76,14 +82,14 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
 
     if (plotMode === 'surface3d') {
       Plotly.react(el, [{
-        type: 'surface', z, x: xLabels, y: yLabels,
-        colorscale: 'RdBu', reversescale: true, cmin: -absMax, cmax: absMax,
+        type: 'surface', z, x: xIdx, y: yIdx,
+        colorscale: synColorscale, cmin: -absMax, cmax: absMax,
         colorbar: { title: { text: 'Synergy (%)' }, thickness: 14 },
       } as unknown as Plotly.Data], {
         title: { text: state.title || `${state.drugRow} × ${state.drugCol} (${state.method.toUpperCase()})`, font: { size: 15 } },
         scene: {
-          xaxis: { title: { text: `${state.drugCol} (${state.colUnit})` } },
-          yaxis: { title: { text: `${state.drugRow} (${state.rowUnit})` } },
+          xaxis: { title: { text: `${state.drugCol} (${state.colUnit})` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+          yaxis: { title: { text: `${state.drugRow} (${state.rowUnit})` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels },
           zaxis: { title: { text: 'Synergy (%)' } },
         },
         margin: { l: 10, r: 10, t: 46, b: 10 },
@@ -98,21 +104,22 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       if (!Number.isFinite(v)) return
       const dark = Math.abs(v / absMax) > 0.55
       annotations.push({
-        x: xLabels[c], y: yLabels[r], text: v.toFixed(1),
+        x: c, y: r, text: v.toFixed(1),
         showarrow: false,
         font: { size: 11.5, color: dark ? '#ffffff' : '#1e293b', family: 'Arial, sans-serif' },
       })
     }))
 
     Plotly.react(el, [{
-      type: 'heatmap', z, x: xLabels, y: yLabels,
-      colorscale: 'RdBu', reversescale: true, zmin: -absMax, zmax: absMax, zmid: 0,
+      type: 'heatmap', z, x: xIdx, y: yIdx,
+      colorscale: synColorscale, zmin: -absMax, zmax: absMax, zmid: 0,
       colorbar: { title: { text: 'Synergy Score (%)' }, thickness: 14 },
-      hovertemplate: `${state.drugRow}: %{y}<br>${state.drugCol}: %{x}<br>Synergy: %{z:.2f}%<extra></extra>`,
+      hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>Synergy: %{z:.2f}%<extra></extra>`,
+      customdata: yLabels.map((yl) => xLabels.map((xl) => [yl, xl])),
     } as unknown as Plotly.Data], {
       title: { text: state.title || `${state.drugRow} × ${state.drugCol}`, font: { size: 15, color: '#0f172a' } },
-      xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, type: 'category' },
-      yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, type: 'category', autorange: 'reversed' },
+      xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+      yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
       annotations,
       margin: { l: 74, r: 24, t: 48, b: 60 },
       paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
