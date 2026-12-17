@@ -44,23 +44,38 @@ export function DataGrid({ project: p, onChange }: Props) {
   const removeRow = () => p.rows.length > 1 && onChange({ ...p, rows: p.rows.slice(0, -1) })
 
   // Paste a block copied from Excel/Sheets (tab-separated) starting at (r, c).
-  // Columns are fixed by the table setup; extra rows are added as needed.
+  // Automatically resizes rows and data-set columns to fit the pasted rectangle.
   const onPaste = (e: ClipboardEvent<HTMLInputElement>, r: number, c: number) => {
     const text = e.clipboardData.getData('text').replace(/\r/g, '')
     if (!/[\t\n]/.test(text.trim())) return
     e.preventDefault()
     const block = text.replace(/\n$/, '').split('\n').map((l) => l.split('\t'))
-    const rows = p.rows.map((row) => [...row])
-    while (rows.length < r + block.length) rows.push(Array(width).fill(''))
-    let clipped = false
+    const maxCols = Math.max(...block.map((l) => l.length))
+    const neededWidth = c + maxCols
+    const neededRows = r + block.length
+    const tableEmpty = p.rows.every((row) => row.every((v) => !v || !v.trim()))
+    const atOrigin = r === 0 && (c === 0 || (column && c === 1))
+
+    let nextGroups = [...p.groups]
+    const targetGroups = Math.max(1, Math.ceil((neededWidth - 1) / k))
+    if (tableEmpty && atOrigin) {
+      nextGroups = Array.from({ length: targetGroups }, (_, g) => p.groups[g] ?? defaultGroupName(g))
+    } else if (targetGroups > nextGroups.length) {
+      while (nextGroups.length < targetGroups) nextGroups.push(defaultGroupName(nextGroups.length))
+    }
+    const newWidth = 1 + nextGroups.length * k
+    const targetRows = tableEmpty && atOrigin ? Math.max(1, neededRows) : Math.max(p.rows.length, neededRows)
+
+    const rows = Array.from({ length: targetRows }, (_, ri) => {
+      const old = p.rows[ri] ?? []
+      return Array.from({ length: newWidth }, (_, ci) => old[ci] ?? '')
+    })
     block.forEach((line, i) =>
       line.forEach((v, j) => {
-        if (c + j < width) rows[r + i][c + j] = v.trim()
-        else clipped = true
+        rows[r + i][c + j] = v.trim()
       }),
     )
-    onChange({ ...p, rows })
-    if (clipped) alert('Pasted data was wider than the table — increase "Data sets" or "Columns / set" to fit it.')
+    onChange({ ...p, groups: nextGroups, rows })
   }
 
   const cellInput = (r: number, c: number, isX: boolean) => {

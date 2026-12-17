@@ -347,6 +347,30 @@ const BASE_PKC_RAW = [
 ]
 const BASE_PKC_BLANKS = ['0.086', '0.0871', '0.0872', '0.0879', '0.0881', '0.0879', '0.0886']
 
+/** Empty initial synergy table (5×5 blank grid; auto-resizes on paste or import). */
+export function blankSynergyState(): SynergyState {
+  const R = 5, C = 5
+  return {
+    title: '',
+    drugRow: 'Drug A',
+    rowUnit: 'nM',
+    drugCol: 'Drug B',
+    colUnit: 'nM',
+    rowDoses: Array<string>(R).fill(''),
+    colDoses: Array<string>(C).fill(''),
+    plates: [{
+      name: 'Rep 1',
+      raw: Array.from({ length: R }, () => Array<string>(C).fill('')),
+      blanks: Array<string>(R).fill(''),
+    }],
+    activePlate: 0,
+    blankMode: 'row',
+    fixedBlank: '0',
+    inputMode: 'raw_viability',
+    method: 'bliss',
+  }
+}
+
 /** Exact dataset from the user's screenshots (1 replicate). */
 export function sampleSynergyState(): SynergyState {
   return {
@@ -500,6 +524,114 @@ export async function importSynergyFile(file: File, cur: SynergyState): Promise<
     activePlate: 0,
     blankMode: p.hasBlank ? 'row' : cur.blankMode === 'row' ? 'none' : cur.blankMode,
   }
+}
+
+/**
+ * Paste a tab/newline-separated block from Excel/Sheets into the active synergy plate at (r0, c0),
+ * automatically detecting & resizing the matrix dimensions (including full plates with dose headers + blank col).
+ */
+export function parsePastedSynergyBlock(
+  text: string,
+  cur: SynergyState,
+  r0: number,
+  c0: number,
+): SynergyState {
+  const block = text
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\n+$/, '')
+    .split('\n')
+    .map((l) => l.split('\t').map((v) => v.trim()))
+  if (!block.length) return cur
+
+  const activeIdx = Math.min(Math.max(0, cur.activePlate), Math.max(0, cur.plates.length - 1))
+  const curPlate = cur.plates[activeIdx] ?? { name: 'Rep 1', raw: [], blanks: [] }
+  const curR = cur.rowDoses.length
+  const curC = cur.colDoses.length
+  const plateEmpty =
+    curPlate.raw.every((row) => row.every((v) => !v.trim())) &&
+    curPlate.blanks.every((v) => !v.trim())
+
+  const bR = block.length
+  const bC = Math.max(...block.map((l) => l.length))
+
+  // Case A: pasting a complete Excel plate (with dose headers + optional 'blank' column) at (0, 0) into an empty plate
+  if (plateEmpty && r0 === 0 && c0 === 0 && bR >= 3 && bC >= 3) {
+    const firstRow = block[0]
+    const hasBlankHdr = firstRow.some((cell) => /^blank$/i.test(cell))
+    const cornerNonNum = firstRow[0] === '' || !Number.isFinite(Number(firstRow[0]))
+    const restNumericCount = firstRow.slice(1).filter((cell) => cell !== '' && Number.isFinite(Number(cell))).length
+    if (hasBlankHdr || (cornerNonNum && restNumericCount >= 2)) {
+      try {
+        const parsed = parseSheetToPlate(block, curPlate.name)
+        const R = Math.min(24, parsed.rowDoses.length)
+        const C = Math.min(24, parsed.colDoses.length)
+        const plates = cur.plates.map((pl, idx) =>
+          idx === activeIdx
+            ? {
+                name: pl.name,
+                raw: parsed.plate.raw.slice(0, R).map((row) => row.slice(0, C)),
+                blanks: parsed.plate.blanks.slice(0, R),
+              }
+            : {
+                ...pl,
+                raw: Array.from({ length: R }, (_, r) => Array.from({ length: C }, (_, c) => pl.raw[r]?.[c] ?? '')),
+                blanks: Array.from({ length: R }, (_, r) => pl.blanks[r] ?? ''),
+              },
+        )
+        return {
+          ...cur,
+          rowDoses: parsed.rowDoses.slice(0, R),
+          colDoses: parsed.colDoses.slice(0, C),
+          plates,
+          blankMode: parsed.hasBlank ? 'row' : cur.blankMode,
+        }
+      } catch {
+        // Fall through to raw data block paste
+      }
+    }
+  }
+
+  // Case B: raw data block paste at (r0, c0) — auto-fit if empty at origin, else expand to fit
+  const hasColDoses = cur.colDoses.some((v) => v.trim() !== '')
+  const includeBlankCol =
+    cur.blankMode === 'row' &&
+    bC >= 2 &&
+    ((plateEmpty && r0 === 0 && c0 === 0 && hasColDoses && bC === curC + 1) ||
+      (!plateEmpty && c0 + bC === curC + 1))
+
+  let targetR: number
+  let targetC: number
+  if (plateEmpty && r0 === 0 && c0 === 0) {
+    targetR = Math.max(2, Math.min(24, bR))
+    targetC = includeBlankCol ? curC : Math.max(2, Math.min(24, bC))
+  } else {
+    targetR = Math.max(curR, Math.min(24, r0 + bR))
+    targetC = includeBlankCol ? curC : Math.max(curC, Math.min(24, c0 + bC))
+  }
+
+  const rowDoses = Array.from({ length: targetR }, (_, r) => cur.rowDoses[r] ?? '')
+  const colDoses = Array.from({ length: targetC }, (_, c) => cur.colDoses[c] ?? '')
+  const plates: SynergyPlate[] = cur.plates.map((pl, idx) => {
+    const raw = Array.from({ length: targetR }, (_, r) =>
+      Array.from({ length: targetC }, (_, c) => pl.raw[r]?.[c] ?? ''),
+    )
+    const blanks = Array.from({ length: targetR }, (_, r) => pl.blanks[r] ?? '')
+    if (idx === activeIdx) {
+      block.forEach((line, dr) => {
+        const r = r0 + dr
+        if (r >= targetR) return
+        line.forEach((cell, dc) => {
+          const c = c0 + dc
+          if (c < targetC) raw[r][c] = cell
+          else if (c === targetC && cur.blankMode === 'row') blanks[r] = cell
+        })
+      })
+    }
+    return { ...pl, raw, blanks }
+  })
+
+  return { ...cur, rowDoses, colDoses, plates }
 }
 
 /** Pure TS vector SVG renderer for the 2D annotated Synergy Heatmap (for instant 300 dpi PNG/SVG/PDF export). */
@@ -785,6 +917,55 @@ export function computeSliceDoseResponse(
     combo,
     foldShift,
   }
+}
+
+/**
+ * Scan all non-zero fixed doses along both axes ('col' and 'row') and return
+ * the slice that produces the largest IC50 fold shift (ctrl.ic50 / combo.ic50).
+ * Prefers well-fitted curves (R² > 0.5) and falls back to any valid shift or peak synergy.
+ */
+export function findBestSlice(
+  st: SynergyState,
+  res: SynergyResult,
+  normalizeToZero: boolean,
+): { axis: 'col' | 'row'; fixedIdx: number; foldShift: number | null } | null {
+  let bestGood: { axis: 'col' | 'row'; fixedIdx: number; foldShift: number } | null = null
+  let bestAny: { axis: 'col' | 'row'; fixedIdx: number; foldShift: number } | null = null
+
+  const axes: ('col' | 'row')[] = ['col', 'row']
+  for (const axis of axes) {
+    const fixedDoses = axis === 'col' ? res.colDoses : res.rowDoses
+    for (let i = 0; i < fixedDoses.length; i++) {
+      if (!(fixedDoses[i] > 0)) continue
+      const slice = computeSliceDoseResponse(st, res, axis, i, normalizeToZero)
+      if (slice.foldShift !== null && Number.isFinite(slice.foldShift) && slice.foldShift > 0) {
+        const goodFit =
+          (slice.ctrl.rSquared ?? 0) > 0.5 && (slice.combo.rSquared ?? 0) > 0.5
+        if (goodFit && (!bestGood || slice.foldShift > bestGood.foldShift)) {
+          bestGood = { axis, fixedIdx: i, foldShift: slice.foldShift }
+        }
+        if (!bestAny || slice.foldShift > bestAny.foldShift) {
+          bestAny = { axis, fixedIdx: i, foldShift: slice.foldShift }
+        }
+      }
+    }
+  }
+  if (bestGood) return bestGood
+  if (bestAny) return bestAny
+
+  let bestSyn = -Infinity
+  let fallback: { axis: 'col' | 'row'; fixedIdx: number; foldShift: null } | null = null
+  for (let r = 0; r < res.rowDoses.length; r++) {
+    for (let c = 0; c < res.colDoses.length; c++) {
+      if (res.rowDoses[r] <= 0 || res.colDoses[c] <= 0) continue
+      const v = res.synergy[r]?.[c]
+      if (v !== null && v !== undefined && v > bestSyn) {
+        bestSyn = v
+        fallback = { axis: 'col', fixedIdx: c, foldShift: null }
+      }
+    }
+  }
+  return fallback
 }
 
 /** Pure TS vector SVG renderer for the Slice Dose-Response comparison graph. */

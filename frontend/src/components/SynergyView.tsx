@@ -3,7 +3,8 @@ import Plotly from 'plotly.js-dist-min'
 import type { ExportFormat } from '../api'
 import { exportSvgAs } from '../engine/export'
 import {
-  computeSliceDoseResponse, computeSynergy, importSynergyFile, renderSliceToSvg, renderSynergyToSvg,
+  blankSynergyState, computeSliceDoseResponse, computeSynergy, findBestSlice, importSynergyFile,
+  parsePastedSynergyBlock, renderSliceToSvg, renderSynergyToSvg,
   sampleSynergyState, sampleSynergyTriplicateState, upsampleBicubic,
   type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
 } from '../engine/synergy'
@@ -37,9 +38,10 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
   const [zMinStr, setZMinStr] = useState('')
   const [zMaxStr, setZMaxStr] = useState('')
 
-  // Slice Dose-Response comparison controls (fix 1 drug at 0 vs chosen dose)
+  // Slice Dose-Response comparison controls (auto-detects max IC50 shift; user can override anytime)
   const [sliceAxis, setSliceAxis] = useState<'col' | 'row'>('col')
-  const [sliceIdx, setSliceIdx] = useState(4) // default: 100 nM CBS201133 in sample
+  const [sliceIdx, setSliceIdx] = useState(1)
+  const [manualSlice, setManualSlice] = useState(false)
   const [sliceNorm, setSliceNorm] = useState(true)
   const [sliceErr, setSliceErr] = useState<'sd' | 'sem'>('sd')
 
@@ -51,24 +53,40 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
     setNCols(state.colDoses.length)
   }, [state.rowDoses.length, state.colDoses.length])
 
+  // Reset manual slice override when plate data or doses change so max IC50 shift is re-detected automatically
+  useEffect(() => {
+    setManualSlice(false)
+  }, [state.plates, state.rowDoses, state.colDoses, state.inputMode, state.blankMode])
+
   const activeIdx = Math.min(Math.max(0, state.activePlate), Math.max(0, state.plates.length - 1))
   const activePlate: SynergyPlate = state.plates[activeIdx] ?? { name: 'Rep 1', raw: [], blanks: [] }
+  const hasData = useMemo(
+    () => state.plates.some((pl) => pl.raw.some((row) => row.some((v) => v.trim() !== '' && Number.isFinite(Number(v))))),
+    [state.plates],
+  )
   const result = useMemo(() => computeSynergy(state), [state])
   const multiRep = result.nReplicates > 1
 
-  // Keep sliceIdx valid when matrix dimensions change
-  const fixedDoses = sliceAxis === 'col' ? result.colDoses : result.rowDoses
-  const fixedLabels = sliceAxis === 'col' ? state.colDoses : state.rowDoses
+  const bestSlice = useMemo(
+    () => (hasData && plotMode === 'slice' ? findBestSlice(state, result, sliceNorm) : null),
+    [hasData, plotMode, state, result, sliceNorm],
+  )
+
+  // Effective axis & fixed dose index: auto-detected max IC50 shift unless manually overridden
+  const effectiveAxis = !manualSlice && bestSlice ? bestSlice.axis : sliceAxis
+  const fixedDoses = effectiveAxis === 'col' ? result.colDoses : result.rowDoses
+  const fixedLabels = effectiveAxis === 'col' ? state.colDoses : state.rowDoses
   const nonZeroFixed = fixedDoses
     .map((d, i) => ({ d, i, label: fixedLabels[i] || String(d) }))
     .filter((o) => o.d > 0)
-  const safeSliceIdx = nonZeroFixed.some((o) => o.i === sliceIdx)
-    ? sliceIdx
+  const targetIdx = !manualSlice && bestSlice ? bestSlice.fixedIdx : sliceIdx
+  const safeSliceIdx = nonZeroFixed.some((o) => o.i === targetIdx)
+    ? targetIdx
     : (nonZeroFixed[Math.min(3, Math.max(0, nonZeroFixed.length - 1))]?.i ?? 1)
 
   const sliceData = useMemo(
-    () => (plotMode === 'slice' ? computeSliceDoseResponse(state, result, sliceAxis, safeSliceIdx, sliceNorm) : null),
-    [state, result, plotMode, sliceAxis, safeSliceIdx, sliceNorm],
+    () => (hasData && plotMode === 'slice' ? computeSliceDoseResponse(state, result, effectiveAxis, safeSliceIdx, sliceNorm) : null),
+    [hasData, state, result, plotMode, effectiveAxis, safeSliceIdx, sliceNorm],
   )
 
   const sliceTitle = sliceData
@@ -79,6 +97,10 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
   useEffect(() => {
     const el = plotRef.current
     if (!el) return
+    if (!hasData) {
+      Plotly.purge(el)
+      return
+    }
     const xLabels = state.colDoses.map((d, i) => d || String(result.colDoses[i]))
     const yLabels = state.rowDoses.map((d, i) => d || String(result.rowDoses[i]))
     const xIdx = xLabels.map((_, i) => i)
@@ -268,7 +290,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       margin: { l: 74, r: 24, t: 48, b: 60 },
       paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
     }, { responsive: true, displaylogo: false })
-  }, [state, result, plotMode, multiRep, smooth3d, scaleX, scaleY, scaleZ, zMinStr, zMaxStr, sliceData, sliceErr, sliceTitle])
+  }, [hasData, state, result, plotMode, multiRep, smooth3d, scaleX, scaleY, scaleZ, zMinStr, zMaxStr, sliceData, sliceErr, sliceTitle])
 
   const setField = <K extends keyof SynergyState>(k: K, v: SynergyState[K]) => onChange({ ...state, [k]: v })
 
@@ -308,20 +330,55 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
     const text = e.clipboardData.getData('text/plain')
     if (!text.includes('\t') && !text.includes('\n')) return
     e.preventDefault()
-    const grid = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trimEnd().split('\n').map((l) => l.split('\t'))
-    const R = state.rowDoses.length, C = state.colDoses.length
-    const raw = activePlate.raw.map((row) => [...row])
-    const blanks = [...activePlate.blanks]
-    grid.forEach((line, dr) => {
-      const r = r0 + dr
-      if (r >= R) return
-      line.forEach((cell, dc) => {
-        const c = c0 + dc
-        if (c < C) raw[r][c] = cell.trim()
-        else if (c === C && state.blankMode === 'row') blanks[r] = cell.trim()
-      })
-    })
-    updateActivePlate({ raw, blanks })
+    onChange(parsePastedSynergyBlock(text, state, r0, c0))
+  }
+
+  const handleColDosePaste = (c0: number, e: React.ClipboardEvent) => {
+    const text = e.clipboardData.getData('text/plain')
+    if (!text.includes('\t') && !text.includes('\n')) return
+    e.preventDefault()
+    const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, '').split('\n')
+    if (lines.length >= 3) {
+      onChange(parsePastedSynergyBlock(text, state, 0, 0))
+      return
+    }
+    const vals = lines[0].split('\t').map((v) => v.trim()).filter((_, i, a) => !(i === a.length - 1 && /^blank$/i.test(a[i])))
+    const dosesEmpty = state.colDoses.every((v) => !v.trim())
+    const targetC = dosesEmpty && c0 === 0
+      ? Math.max(2, Math.min(24, vals.length))
+      : Math.max(state.colDoses.length, Math.min(24, c0 + vals.length))
+    const colDoses = Array.from({ length: targetC }, (_, c) => state.colDoses[c] ?? '')
+    vals.forEach((v, i) => { if (c0 + i < targetC) colDoses[c0 + i] = v })
+    const plates = state.plates.map((pl) => ({
+      ...pl,
+      raw: pl.raw.map((row) => Array.from({ length: targetC }, (_, c) => row[c] ?? '')),
+    }))
+    onChange({ ...state, colDoses, plates })
+  }
+
+  const handleRowDosePaste = (r0: number, e: React.ClipboardEvent) => {
+    const text = e.clipboardData.getData('text/plain')
+    if (!text.includes('\t') && !text.includes('\n')) return
+    e.preventDefault()
+    const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, '').split('\n')
+    if (lines[0].split('\t').length >= 3 && lines.length >= 3) {
+      onChange(parsePastedSynergyBlock(text, state, 0, 0))
+      return
+    }
+    const vals = lines.map((l) => l.split('\t')[0].trim())
+    const dosesEmpty = state.rowDoses.every((v) => !v.trim())
+    const targetR = dosesEmpty && r0 === 0
+      ? Math.max(2, Math.min(24, vals.length))
+      : Math.max(state.rowDoses.length, Math.min(24, r0 + vals.length))
+    const rowDoses = Array.from({ length: targetR }, (_, r) => state.rowDoses[r] ?? '')
+    vals.forEach((v, i) => { if (r0 + i < targetR) rowDoses[r0 + i] = v })
+    const C = state.colDoses.length
+    const plates = state.plates.map((pl) => ({
+      ...pl,
+      raw: Array.from({ length: targetR }, (_, r) => Array.from({ length: C }, (_, c) => pl.raw[r]?.[c] ?? '')),
+      blanks: Array.from({ length: targetR }, (_, r) => pl.blanks[r] ?? ''),
+    }))
+    onChange({ ...state, rowDoses, plates })
   }
 
   const applyShape = () => {
@@ -438,6 +495,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
           </button>
           <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileImport(f); e.target.value = '' }} />
+          <button onClick={() => onChange(blankSynergyState())}>Clear</button>
           <button onClick={() => onChange(sampleSynergyState())}>Sample (1 Rep)</button>
           <button onClick={() => onChange(sampleSynergyTriplicateState())}>Sample (3 Reps)</button>
           <span className="sep" />
@@ -448,7 +506,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
         </div>
       </div>
 
-      {result.error && <div className="error inline">{result.error}</div>}
+      {hasData && result.error && <div className="error inline">{result.error}</div>}
 
       <div className="synergy-panes">
         <div className="pane left">
@@ -491,7 +549,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
                     <th className="corner">{state.drugRow} \ {state.drugCol}</th>
                     {state.colDoses.map((d, c) => (
                       <th key={c} className="dose-hd">
-                        <input value={d} onChange={(e) => {
+                        <input value={d} placeholder="dose" onPaste={(e) => handleColDosePaste(c, e)} onChange={(e) => {
                           const colDoses = state.colDoses.map((v, i) => (i === c ? e.target.value : v))
                           onChange({ ...state, colDoses })
                         }} />
@@ -506,7 +564,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
                   {activePlate.raw.map((row, r) => (
                     <tr key={r}>
                       <td className="dose-cell">
-                        <input value={state.rowDoses[r] ?? ''} onChange={(e) => {
+                        <input value={state.rowDoses[r] ?? ''} placeholder="dose" onPaste={(e) => handleRowDosePaste(r, e)} onChange={(e) => {
                           const rowDoses = state.rowDoses.map((v, i) => (i === r ? e.target.value : v))
                           onChange({ ...state, rowDoses })
                         }} />
@@ -640,14 +698,27 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
             <div className="syn-controls slice-bar">
               <label>
                 Fix drug
-                <select value={sliceAxis} onChange={(e) => setSliceAxis(e.target.value as 'col' | 'row')}>
+                <select
+                  value={effectiveAxis}
+                  onChange={(e) => {
+                    setSliceAxis(e.target.value as 'col' | 'row')
+                    setManualSlice(true)
+                  }}
+                >
                   <option value="col">Column: {state.drugCol} (compare {state.drugRow})</option>
                   <option value="row">Row: {state.drugRow} (compare {state.drugCol})</option>
                 </select>
               </label>
               <label>
                 Dose (vs 0)
-                <select value={safeSliceIdx} onChange={(e) => setSliceIdx(+e.target.value)}>
+                <select
+                  value={safeSliceIdx}
+                  onChange={(e) => {
+                    setSliceAxis(effectiveAxis)
+                    setSliceIdx(+e.target.value)
+                    setManualSlice(true)
+                  }}
+                >
                   {nonZeroFixed.map((o) => (
                     <option key={o.i} value={o.i}>{o.label} {sliceData.fixedUnit}</option>
                   ))}
@@ -664,17 +735,33 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
                   <option value="sem">SEM</option>
                 </select>
               </label>
+              {manualSlice && bestSlice && (
+                <button type="button" onClick={() => setManualSlice(false)} title="Jump to axis & dose with largest IC50 fold shift">
+                  Auto (max shift)
+                </button>
+              )}
               <div className="slice-badges">
                 <span><b>{sliceData.ctrl.name}</b> IC50: {fmt(sliceData.ctrl.ic50, 3)} {sliceData.varyingUnit}</span>
                 <span className="combo-ic50"><b>{sliceData.combo.name}</b> IC50: {fmt(sliceData.combo.ic50, 3)} {sliceData.varyingUnit}</span>
                 {sliceData.foldShift !== null && (
-                  <span className="fold-badge">IC50 shift: <b>{sliceData.foldShift.toFixed(2)}×</b></span>
+                  <span className="fold-badge">
+                    IC50 shift: <b>{sliceData.foldShift.toFixed(2)}×</b>
+                    {!manualSlice && bestSlice ? ' (max)' : ''}
+                  </span>
                 )}
               </div>
             </div>
           )}
 
-          <div ref={plotRef} className="plot syn-plot" />
+          {!hasData && (
+            <div className="empty" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 32, textAlign: 'center' }}>
+              <p style={{ margin: 0, fontWeight: 600, color: '#334155' }}>데이터를 입력하거나 Excel에서 복사·붙여넣기(Ctrl+V)하세요</p>
+              <p style={{ margin: 0, fontSize: 12.5, color: '#64748b' }}>
+                붙여넣은 크기에 맞춰 테이블 행·열이 자동으로 조정됩니다. 상단의 <b>Import CSV/XLSX</b> 또는 <b>Sample</b> 버튼도 사용할 수 있습니다.
+              </p>
+            </div>
+          )}
+          <div ref={plotRef} className="plot syn-plot" style={hasData ? undefined : { display: 'none' }} />
         </div>
       </div>
     </div>

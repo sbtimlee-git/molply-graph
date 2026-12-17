@@ -12,7 +12,7 @@ import {
   sampleColumnProject, sampleEnzymeProject, sampleGroupedProject, sampleProject, sampleSummaryProject,
   TABLE_LABELS, withDefaults, type GroupError, type LayoutPanel, type LayoutState, type Project,
 } from './project'
-import { sampleSynergyState, type SynergyState } from './engine/synergy'
+import { blankSynergyState, type SynergyState } from './engine/synergy'
 import './App.css'
 
 const loadGraphView = () => import('./components/GraphView').then((m) => ({ default: m.GraphView }))
@@ -34,14 +34,16 @@ function download(blob: Blob, name: string) {
 }
 
 export default function App() {
-  const [project, setProject] = useState<Project>(sampleProject)
+  const [project, setProject] = useState<Project>(() =>
+    blankProject({ tableType: 'xy', format: 'replicates', groups: 2, replicates: 3, rows: 8 }),
+  )
   const [models, setModels] = useState<ModelInfo[]>([])
   const [result, setResult] = useState<AnalysisResult | null>(null)
   const [gresult, setGresult] = useState<GroupResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [view, setView] = useState<'editor' | 'layout' | 'synergy'>('editor')
-  const [synergyState, setSynergyState] = useState<SynergyState>(sampleSynergyState)
+  const [synergyState, setSynergyState] = useState<SynergyState>(blankSynergyState)
   const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
