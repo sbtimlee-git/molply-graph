@@ -1,9 +1,11 @@
-import type { ClipboardEvent } from 'react'
+import { useRef, type ClipboardEvent } from 'react'
 import { colIndex, defaultGroupName, subcolCount, subcolLabels, type Project } from '../project'
+import { handleGridKeyNav } from '../utils/gridNav'
 
 interface Props {
   project: Project
   onChange: (p: Project) => void
+  onPasteBlock?: (text: string) => void
 }
 
 /**
@@ -11,7 +13,8 @@ interface Props {
  * each with fixed sub-columns (Y1…Yn, or Mean/SD/N). Right-click a value to
  * exclude/include it.
  */
-export function DataGrid({ project: p, onChange }: Props) {
+export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
+  const tableRef = useRef<HTMLTableElement>(null)
   const excluded = new Set(p.excluded)
   const k = subcolCount(p)
   const labels = subcolLabels(p)
@@ -44,13 +47,17 @@ export function DataGrid({ project: p, onChange }: Props) {
   const removeRow = () => p.rows.length > 1 && onChange({ ...p, rows: p.rows.slice(0, -1) })
 
   // Paste a block copied from Excel/Sheets (tab-separated) starting at (r, c).
-  // Automatically resizes rows and data-set columns to fit the pasted rectangle.
+  // For 2D blocks (≥2 rows × ≥2 cols), opens the preview modal so the user can verify region, format & Blank.
   const onPaste = (e: ClipboardEvent<HTMLInputElement>, r: number, c: number) => {
     const text = e.clipboardData.getData('text').replace(/\r/g, '')
     if (!/[\t\n]/.test(text.trim())) return
     e.preventDefault()
     const block = text.replace(/\n$/, '').split('\n').map((l) => l.split('\t'))
     const maxCols = Math.max(...block.map((l) => l.length))
+    if (onPasteBlock && block.length >= 2 && maxCols >= 2) {
+      onPasteBlock(text)
+      return
+    }
     const neededWidth = c + maxCols
     const neededRows = r + block.length
     const tableEmpty = p.rows.every((row) => row.every((v) => !v || !v.trim()))
@@ -83,9 +90,11 @@ export function DataGrid({ project: p, onChange }: Props) {
     return (
       <td key={c} className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''}`}>
         <input
+          data-nav={`${r}:${c}`}
           value={p.rows[r][c] ?? ''}
           onChange={(e) => setCell(r, c, e.target.value)}
           onPaste={(e) => onPaste(e, r, c)}
+          onKeyDown={(e) => handleGridKeyNav(e, tableRef.current, r, c)}
           onContextMenu={(e) => {
             if (isX) return
             e.preventDefault()
@@ -99,7 +108,7 @@ export function DataGrid({ project: p, onChange }: Props) {
 
   return (
     <div className="grid-wrap">
-      <table className="grid">
+      <table ref={tableRef} className="grid">
         <thead>
           <tr>
             <th className="rownum" rowSpan={showSub ? 2 : 1} />

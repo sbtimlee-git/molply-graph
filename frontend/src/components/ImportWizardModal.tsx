@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { FORMAT_LABELS, TABLE_LABELS, type TableFormat, type TableType } from '../project'
 import {
   colLetter, formatRect, normalizeRect,
-  type CellRect, type EditorImportConfig, type ParsedWorkbook, type SynergyImportConfig,
+  type BlankSelection, type CellRect, type EditorImportConfig, type ParsedWorkbook, type SynergyImportConfig,
 } from '../engine/spreadsheetImport'
 
 interface BaseProps {
@@ -17,6 +17,8 @@ interface EditorModeProps extends BaseProps {
 
 interface SynergyModeProps extends BaseProps {
   mode: 'synergy'
+  targetPlateIndex?: number
+  targetPlateName?: string
   onConfirmSynergy: (cfg: SynergyImportConfig) => void
 }
 
@@ -40,7 +42,11 @@ export function ImportWizardModal(props: Props) {
     if (sh?.detected) return sh.detected.rect
     return { r1: 0, c1: 0, r2: Math.max(0, (sh?.nRows ?? 1) - 1), c2: Math.max(0, (sh?.nCols ?? 1) - 1) }
   }
+  const defaultBlankFor = (idx: number): BlankSelection =>
+    workbook.sheets[idx]?.detected?.blank ?? { kind: 'none' }
+
   const [rect, setRect] = useState<CellRect>(() => defaultRectFor(firstValidSheetIdx))
+  const [blank, setBlank] = useState<BlankSelection>(() => defaultBlankFor(firstValidSheetIdx))
   const [dragging, setDragging] = useState(false)
   const anchorRef = useRef<{ r: number; c: number } | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -51,7 +57,9 @@ export function ImportWizardModal(props: Props) {
   const [replicates, setReplicates] = useState(1)
   const [groups, setGroups] = useState(1)
   const [firstRowIsHeader, setFirstRowIsHeader] = useState(false)
-  const [firstColIsX, setFirstColIsX] = useState(true)
+  const [firstColIsX, setFirstColIsX] = useState(
+    () => !(workbook.sheets[firstValidSheetIdx]?.detected?.isPlateReader),
+  )
 
   // Synergy-specific options
   const nonEmptyIndices = useMemo(
@@ -61,27 +69,22 @@ export function ImportWizardModal(props: Props) {
   const [selectedSheets, setSelectedSheets] = useState<number[]>(() =>
     nonEmptyIndices.length ? nonEmptyIndices : [0],
   )
-  const [lastColIsBlank, setLastColIsBlank] = useState<boolean>(
-    () => workbook.sheets[firstValidSheetIdx]?.detected?.hasBlankCol ?? false,
-  )
   const [useAboveRowAsColDoses, setUseAboveRowAsColDoses] = useState<boolean>(
     () => workbook.sheets[firstValidSheetIdx]?.detected?.hasDoseHeaders ?? false,
   )
   const [useLeftColAsRowDoses, setUseLeftColAsRowDoses] = useState<boolean>(false)
 
-  // Sync rect & smart defaults when switching preview sheet (in editor mode)
   const selectPreviewSheet = (idx: number) => {
     setPreviewIdx(idx)
     const sh = workbook.sheets[idx]
     if (mode === 'editor') {
-      const nextRect = defaultRectFor(idx)
-      setRect(nextRect)
+      setRect(defaultRectFor(idx))
+      setBlank(defaultBlankFor(idx))
       setFirstColIsX(!(sh?.detected?.isPlateReader))
       setFirstRowIsHeader(false)
     }
   }
 
-  // Keep groups synced with selected region width in Editor mode
   const normRect = useMemo(
     () => normalizeRect(rect, Math.max(1, sheet?.nRows ?? 1), Math.max(1, sheet?.nCols ?? 1)),
     [rect, sheet],
@@ -89,12 +92,18 @@ export function ImportWizardModal(props: Props) {
   const selRows = normRect.r2 - normRect.r1 + 1
   const selCols = normRect.c2 - normRect.c1 + 1
 
+  const blankInsideCols = blank.kind === 'col' && blank.index >= normRect.c1 && blank.index <= normRect.c2 ? 1 : 0
+  const blankInsideRows = blank.kind === 'row' && blank.index >= normRect.r1 && blank.index <= normRect.r2 ? 1 : 0
+  const effDataRows = Math.max(1, selRows - blankInsideRows)
+  const effDataCols = Math.max(1, selCols - blankInsideCols)
+
+  // Keep Editor groups synced with effective data width
   useEffect(() => {
     if (mode !== 'editor') return
-    const yCols = Math.max(1, selCols - (firstColIsX ? 1 : 0))
+    const yCols = Math.max(1, effDataCols - (tableType !== 'column' && firstColIsX ? 1 : 0))
     const k = format === 'replicates' ? Math.max(1, replicates) : 3
     setGroups(Math.max(1, Math.ceil(yCols / k)))
-  }, [mode, selCols, firstColIsX, format, replicates])
+  }, [mode, effDataCols, tableType, firstColIsX, format, replicates])
 
   // Auto-scroll preview table to the detected region on open or sheet switch
   useEffect(() => {
@@ -104,7 +113,6 @@ export function ImportWizardModal(props: Props) {
     el.scrollTop = targetRow * 26
   }, [previewIdx]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // End drag anywhere on window
   useEffect(() => {
     if (!dragging) return
     const up = () => setDragging(false)
@@ -112,7 +120,6 @@ export function ImportWizardModal(props: Props) {
     return () => window.removeEventListener('mouseup', up)
   }, [dragging])
 
-  // Escape closes modal
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCancel() }
     window.addEventListener('keydown', onKey)
@@ -135,6 +142,13 @@ export function ImportWizardModal(props: Props) {
     setRect({ r1: anchorRef.current.r, c1: anchorRef.current.c, r2: r, c2: c })
   }
 
+  const toggleBlankCol = (c: number) => {
+    setBlank((prev) => (prev.kind === 'col' && prev.index === c ? { kind: 'none' } : { kind: 'col', index: c }))
+  }
+  const toggleBlankRow = (r: number) => {
+    setBlank((prev) => (prev.kind === 'row' && prev.index === r ? { kind: 'none' } : { kind: 'row', index: r }))
+  }
+
   const toggleSynergySheet = (idx: number) => {
     setSelectedSheets((prev) =>
       prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx].sort((a, b) => a - b),
@@ -147,6 +161,7 @@ export function ImportWizardModal(props: Props) {
       props.onConfirmEditor({
         sheetIndex: previewIdx,
         rect: normRect,
+        blank,
         tableType,
         format,
         groups: Math.max(1, groups),
@@ -158,18 +173,24 @@ export function ImportWizardModal(props: Props) {
       props.onConfirmSynergy({
         sheetIndices: selectedSheets,
         rect: normRect,
-        lastColIsBlank,
+        blank,
         useAboveRowAsColDoses,
         useLeftColAsRowDoses,
+        targetPlateIndex: props.targetPlateIndex,
       })
     }
   }
 
-  // Cap preview display at 120 rows × 32 cols for instant rendering
   const dispRows = Math.min(sheet?.nRows ?? 0, Math.max(60, normRect.r2 + 8), 120)
   const dispCols = Math.min(sheet?.nCols ?? 0, Math.max(16, normRect.c2 + 4), 32)
+  const multiSheet = workbook.sheets.length > 1
 
-  const synDataCols = lastColIsBlank && selCols >= 3 ? selCols - 1 : selCols
+  const blankSummary =
+    blank.kind === 'col' ? `Col ${colLetter(blank.index)}`
+      : blank.kind === 'row' ? `Row ${blank.index + 1}`
+        : 'None'
+
+  const isTargetPlate = mode === 'synergy' && props.targetPlateIndex !== undefined && !multiSheet
 
   return (
     <div className="modal-backdrop" onClick={onCancel}>
@@ -179,69 +200,77 @@ export function ImportWizardModal(props: Props) {
             <h3>{mode === 'synergy' ? 'Synergy Data Import' : 'Spreadsheet Data Import'}</h3>
             <span className="import-file-pill">{workbook.fileName}</span>
             <span className="import-range-pill">
-              Range: <b>{formatRect(normRect)}</b> ({selRows} rows × {selCols} cols)
+              Range: <b>{formatRect(normRect)}</b> ({effDataRows}×{effDataCols}
+              {blank.kind !== 'none' ? ` + Blank ${blankSummary}` : ''})
             </span>
           </div>
           <button type="button" className="modal-close" onClick={onCancel} aria-label="Close">×</button>
         </div>
 
-        {/* Step 1: Sheet selection */}
-        <div className="import-section">
-          <div className="import-section-head">
-            <strong>
-              {mode === 'synergy'
-                ? `1. Replicate로 불러올 시트 선택 (${selectedSheets.length}개 선택됨 → ${selectedSheets.length} Replicates)`
-                : '1. 불러올 시트 선택'}
-            </strong>
-            {mode === 'synergy' && (
-              <div className="import-quick-btns">
-                <button type="button" onClick={() => setSelectedSheets(nonEmptyIndices)}>All non-empty</button>
-                <button type="button" onClick={() => setSelectedSheets([])}>Clear</button>
-              </div>
-            )}
-          </div>
-          <div className="sheet-pills">
-            {workbook.sheets.map((sh, idx) => {
-              const empty = sh.nRows === 0 || sh.nCols === 0
-              const label = sh.note ? `${sh.name} (${sh.note})` : sh.name
-              if (mode === 'synergy') {
-                const checked = selectedSheets.includes(idx)
+        {/* Step 1: Sheet selection (shown whenever workbook has > 1 sheet) */}
+        {multiSheet && (
+          <div className="import-section">
+            <div className="import-section-head">
+              <strong>
+                {mode === 'synergy'
+                  ? `1. Replicate로 불러올 시트 선택 (${selectedSheets.length}개 선택됨 → ${selectedSheets.length} Replicates)`
+                  : '1. 불러올 시트 선택'}
+              </strong>
+              {mode === 'synergy' && (
+                <div className="import-quick-btns">
+                  <button type="button" onClick={() => setSelectedSheets(nonEmptyIndices)}>All non-empty</button>
+                  <button type="button" onClick={() => setSelectedSheets([])}>Clear</button>
+                </div>
+              )}
+            </div>
+            <div className="sheet-pills">
+              {workbook.sheets.map((sh, idx) => {
+                const empty = sh.nRows === 0 || sh.nCols === 0
+                const label = sh.note ? `${sh.name} (${sh.note})` : sh.name
+                if (mode === 'synergy') {
+                  const checked = selectedSheets.includes(idx)
+                  return (
+                    <div key={idx} className={`sheet-pill ${checked ? 'selected' : ''} ${previewIdx === idx ? 'previewing' : ''} ${empty ? 'empty' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={empty}
+                        onChange={() => toggleSynergySheet(idx)}
+                        aria-label={`Select ${label}`}
+                      />
+                      <button type="button" onClick={() => setPreviewIdx(idx)} title="Click to preview this sheet">
+                        {label}
+                        {empty && <small> (empty)</small>}
+                      </button>
+                    </div>
+                  )
+                }
                 return (
-                  <div key={idx} className={`sheet-pill ${checked ? 'selected' : ''} ${previewIdx === idx ? 'previewing' : ''} ${empty ? 'empty' : ''}`}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={empty}
-                      onChange={() => toggleSynergySheet(idx)}
-                      aria-label={`Select ${label}`}
-                    />
-                    <button type="button" onClick={() => setPreviewIdx(idx)} title="Click to preview this sheet">
-                      {label}
-                      {empty && <small> (empty)</small>}
-                    </button>
-                  </div>
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={empty}
+                    className={`sheet-pill-btn ${previewIdx === idx ? 'active' : ''} ${empty ? 'empty' : ''}`}
+                    onClick={() => selectPreviewSheet(idx)}
+                  >
+                    {label}
+                    {empty && <small> (empty)</small>}
+                  </button>
                 )
-              }
-              return (
-                <button
-                  key={idx}
-                  type="button"
-                  disabled={empty}
-                  className={`sheet-pill-btn ${previewIdx === idx ? 'active' : ''} ${empty ? 'empty' : ''}`}
-                  onClick={() => selectPreviewSheet(idx)}
-                >
-                  {label}
-                  {empty && <small> (empty)</small>}
-                </button>
-              )
-            })}
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
-        {/* Step 2: Format / Options */}
-        {mode === 'editor' ? (
-          <div className="import-section import-opts">
-            <strong>2. Input Data 형식 확인</strong>
+        {/* Step 2: Format / Options + Unified Blank Selector (both Editor & Synergy) */}
+        <div className="import-section import-opts">
+          <strong>
+            {mode === 'editor'
+              ? `${multiSheet ? '2. ' : ''}Input Data 형식 & Blank 설정`
+              : `${multiSheet ? '2. ' : ''}Synergy 데이터 영역 & Blank 설정`}
+          </strong>
+
+          {mode === 'editor' ? (
             <div className="import-opts-row">
               <label>
                 Table type
@@ -274,7 +303,7 @@ export function ImportWizardModal(props: Props) {
                   max={24}
                   value={groups}
                   onChange={(e) => setGroups(Math.max(1, +e.target.value || 1))}
-                  style={{ width: 60 }}
+                  style={{ width: 58 }}
                 />
               </label>
               <label>
@@ -286,7 +315,7 @@ export function ImportWizardModal(props: Props) {
                   value={format === 'replicates' ? replicates : 3}
                   disabled={format !== 'replicates'}
                   onChange={(e) => setReplicates(Math.max(1, +e.target.value || 1))}
-                  style={{ width: 60 }}
+                  style={{ width: 58 }}
                 />
               </label>
               <label className="check">
@@ -308,19 +337,8 @@ export function ImportWizardModal(props: Props) {
                 </label>
               )}
             </div>
-          </div>
-        ) : (
-          <div className="import-section import-opts">
-            <strong>2. Synergy 데이터 영역 옵션</strong>
+          ) : (
             <div className="import-opts-row">
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={lastColIsBlank}
-                  onChange={(e) => setLastColIsBlank(e.target.checked)}
-                />
-                마지막 열을 Blank로 사용 ({lastColIsBlank && selCols >= 3 ? `${selRows}×${synDataCols} + Blank` : `${selRows}×${selCols}`})
-              </label>
               <label className="check">
                 <input
                   type="checkbox"
@@ -338,23 +356,72 @@ export function ImportWizardModal(props: Props) {
                 선택 영역 바로 왼쪽 열을 Row 농도로 사용
               </label>
             </div>
+          )}
+
+          {/* Unified Blank row/column selector for BOTH Editor & Synergy */}
+          <div className="import-opts-row blank-row">
+            <label>
+              Blank
+              <select
+                value={blank.kind}
+                onChange={(e) => {
+                  const k = e.target.value as BlankSelection['kind']
+                  if (k === 'none') setBlank({ kind: 'none' })
+                  else if (k === 'col') setBlank({ kind: 'col', index: normRect.c2 })
+                  else setBlank({ kind: 'row', index: normRect.r2 })
+                }}
+              >
+                <option value="none">None (사용 안 함)</option>
+                <option value="col">Column 선택 (열)</option>
+                <option value="row">Row 선택 (행)</option>
+              </select>
+            </label>
+            {blank.kind === 'col' && (
+              <label>
+                Blank Col
+                <select
+                  value={blank.index}
+                  onChange={(e) => setBlank({ kind: 'col', index: +e.target.value })}
+                >
+                  {Array.from({ length: Math.max(1, sheet?.nCols ?? 1) }, (_, c) => (
+                    <option key={c} value={c}>Col {colLetter(c)}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {blank.kind === 'row' && (
+              <label>
+                Blank Row
+                <select
+                  value={blank.index}
+                  onChange={(e) => setBlank({ kind: 'row', index: +e.target.value })}
+                >
+                  {Array.from({ length: Math.max(1, sheet?.nRows ?? 1) }, (_, r) => (
+                    <option key={r} value={r}>Row {r + 1}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <span className="blank-tip">
+              미리보기에서 <b>열 머리글(A, B…)</b> 또는 <b>행 번호(1, 2…)</b>를 클릭해도 Blank를 바로 지정/해제할 수 있습니다.
+            </span>
           </div>
-        )}
+        </div>
 
         {/* Step 3: Interactive Preview Grid */}
         <div className="import-section import-preview-sec">
           <div className="import-section-head">
             <strong>
-              3. 데이터 영역 미리보기 — <code>{sheet?.name}</code>
+              {multiSheet ? '3. ' : ''}데이터 영역 미리보기 — <code>{sheet?.name}</code>
               <small style={{ fontWeight: 400, color: '#64748b', marginLeft: 8 }}>
-                (드래그하거나 Shift+클릭으로 영역을 직접 변경할 수 있습니다)
+                (셀 드래그/Shift+클릭 = 데이터 영역 · 열/행 헤더 클릭 = Blank 지정)
               </small>
             </strong>
             <button
               type="button"
               onClick={() => {
                 setRect(defaultRectFor(previewIdx))
-                if (mode === 'synergy') setLastColIsBlank(sheet?.detected?.hasBlankCol ?? false)
+                setBlank(defaultBlankFor(previewIdx))
               }}
             >
               Auto-detect
@@ -367,48 +434,67 @@ export function ImportWizardModal(props: Props) {
                 <thead>
                   <tr>
                     <th className="pg-rn" />
-                    {Array.from({ length: dispCols }, (_, c) => (
-                      <th key={c} className={c >= normRect.c1 && c <= normRect.c2 ? 'pg-hdr-sel' : ''}>
-                        {colLetter(c)}
-                      </th>
-                    ))}
+                    {Array.from({ length: dispCols }, (_, c) => {
+                      const isBlankCol = blank.kind === 'col' && blank.index === c
+                      const inCol = c >= normRect.c1 && c <= normRect.c2
+                      return (
+                        <th
+                          key={c}
+                          className={`pg-clickable ${isBlankCol ? 'pg-hdr-blank' : inCol ? 'pg-hdr-sel' : ''}`}
+                          title="클릭하여 Blank 열로 지정/해제"
+                          onClick={() => toggleBlankCol(c)}
+                        >
+                          {colLetter(c)}{isBlankCol ? ' · Blank' : ''}
+                        </th>
+                      )
+                    })}
                   </tr>
                 </thead>
                 <tbody>
-                  {Array.from({ length: dispRows }, (_, r) => (
-                    <tr key={r}>
-                      <td className={`pg-rn ${r >= normRect.r1 && r <= normRect.r2 ? 'pg-hdr-sel' : ''}`}>
-                        {r + 1}
-                      </td>
-                      {Array.from({ length: dispCols }, (_, c) => {
-                        const inSel = r >= normRect.r1 && r <= normRect.r2 && c >= normRect.c1 && c <= normRect.c2
-                        const isBlankCell = inSel && mode === 'synergy' && lastColIsBlank && selCols >= 3 && c === normRect.c2
-                        const isHdrCell = inSel && mode === 'editor' && firstRowIsHeader && r === normRect.r1
-                        const isXCell = inSel && !isHdrCell && mode === 'editor' && tableType !== 'column' && firstColIsX && c === normRect.c1
-                        const cls = isBlankCell
-                          ? 'pg-blank'
-                          : isHdrCell
-                            ? 'pg-header'
-                            : isXCell
-                              ? 'pg-xcol'
-                              : inSel
-                                ? 'pg-sel'
-                                : ''
-                        const val = sheet.grid[r]?.[c] ?? ''
-                        return (
-                          <td
-                            key={c}
-                            className={cls}
-                            title={val}
-                            onMouseDown={(e) => onCellMouseDown(r, c, e)}
-                            onMouseEnter={() => onCellMouseEnter(r, c)}
-                          >
-                            {val}
-                          </td>
-                        )
-                      })}
-                    </tr>
-                  ))}
+                  {Array.from({ length: dispRows }, (_, r) => {
+                    const isBlankRow = blank.kind === 'row' && blank.index === r
+                    const inRow = r >= normRect.r1 && r <= normRect.r2
+                    return (
+                      <tr key={r}>
+                        <td
+                          className={`pg-rn pg-clickable ${isBlankRow ? 'pg-hdr-blank' : inRow ? 'pg-hdr-sel' : ''}`}
+                          title="클릭하여 Blank 행으로 지정/해제"
+                          onClick={() => toggleBlankRow(r)}
+                        >
+                          {r + 1}{isBlankRow ? ' B' : ''}
+                        </td>
+                        {Array.from({ length: dispCols }, (_, c) => {
+                          const inSel = inRow && c >= normRect.c1 && c <= normRect.c2
+                          const isBlankCell =
+                            (blank.kind === 'col' && c === blank.index && inRow) ||
+                            (blank.kind === 'row' && r === blank.index && c >= normRect.c1 && c <= normRect.c2)
+                          const isHdrCell = inSel && !isBlankCell && mode === 'editor' && firstRowIsHeader && r === normRect.r1
+                          const isXCell = inSel && !isBlankCell && !isHdrCell && mode === 'editor' && tableType !== 'column' && firstColIsX && c === normRect.c1
+                          const cls = isBlankCell
+                            ? 'pg-blank'
+                            : isHdrCell
+                              ? 'pg-header'
+                              : isXCell
+                                ? 'pg-xcol'
+                                : inSel
+                                  ? 'pg-sel'
+                                  : ''
+                          const val = sheet.grid[r]?.[c] ?? ''
+                          return (
+                            <td
+                              key={c}
+                              className={cls}
+                              title={val}
+                              onMouseDown={(e) => onCellMouseDown(r, c, e)}
+                              onMouseEnter={() => onCellMouseEnter(r, c)}
+                            >
+                              {val}
+                            </td>
+                          )
+                        })}
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             ) : (
@@ -419,8 +505,8 @@ export function ImportWizardModal(props: Props) {
           </div>
           <div className="preview-legend">
             <span><i className="leg-box leg-data" /> Data</span>
-            {mode === 'synergy' && lastColIsBlank && selCols >= 3 && (
-              <span><i className="leg-box leg-blank" /> Blank column</span>
+            {blank.kind !== 'none' && (
+              <span><i className="leg-box leg-blank" /> Blank ({blankSummary}{mode === 'editor' ? ' — Y값에서 자동 차감' : ''})</span>
             )}
             {mode === 'editor' && firstRowIsHeader && (
               <span><i className="leg-box leg-hdr" /> Header row</span>
@@ -440,7 +526,9 @@ export function ImportWizardModal(props: Props) {
             onClick={handleConfirm}
           >
             {mode === 'synergy'
-              ? `확인 (${selectedSheets.length}개 Replicate 적용)`
+              ? isTargetPlate
+                ? `확인 (${props.targetPlateName || '현재 Plate'}에 적용)`
+                : `확인 (${selectedSheets.length}개 Replicate 적용)`
               : '확인 및 데이터 적용'}
           </button>
         </div>

@@ -8,6 +8,7 @@ import {
   sampleSynergyState, sampleSynergyTriplicateState, upsampleBicubic,
   type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
 } from '../engine/synergy'
+import { handleGridKeyNav } from '../utils/gridNav'
 
 interface Props {
   state: SynergyState
@@ -15,6 +16,7 @@ interface Props {
   onDownload: (blob: Blob, filename: string) => void
   onError: (msg: string) => void
   onImportFile?: (file: File) => void
+  onPasteBlock?: (text: string, targetPlateIndex: number, targetPlateName: string) => void
 }
 
 type StepTab = 'raw' | 'blank' | 'viab' | 'syn'
@@ -25,11 +27,12 @@ function fmt(v: number | null, dec = 2): string {
   return Number(v.toFixed(dec)).toString()
 }
 
-export function SynergyView({ state, onChange, onDownload, onError, onImportFile }: Props) {
+export function SynergyView({ state, onChange, onDownload, onError, onImportFile, onPasteBlock }: Props) {
   const [step, setStep] = useState<StepTab>('raw')
   const [plotMode, setPlotMode] = useState<PlotMode>('heatmap2d')
   const [nRows, setNRows] = useState(state.rowDoses.length)
   const [nCols, setNCols] = useState(state.colDoses.length)
+  const [aggMode, setAggMode] = useState<'single' | 'average'>(() => (state.plates.length > 1 ? 'average' : 'single'))
 
   // 3D Surface controls (smooth bicubic + independent X/Y/Z axis scaling)
   const [smooth3d, setSmooth3d] = useState(true)
@@ -48,29 +51,39 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
 
   const plotRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const synTableRef = useRef<HTMLTableElement>(null)
 
   useEffect(() => {
     setNRows(state.rowDoses.length)
     setNCols(state.colDoses.length)
   }, [state.rowDoses.length, state.colDoses.length])
 
+  // Automatically switch to Average when multiple replicates exist (and Single data when only 1 plate)
+  useEffect(() => {
+    setAggMode(state.plates.length > 1 ? 'average' : 'single')
+  }, [state.plates.length])
+
   // Reset manual slice override when plate data or doses change so max IC50 shift is re-detected automatically
   useEffect(() => {
     setManualSlice(false)
-  }, [state.plates, state.rowDoses, state.colDoses, state.inputMode, state.blankMode])
+  }, [state.plates, state.rowDoses, state.colDoses, state.inputMode, state.blankMode, aggMode])
 
   const activeIdx = Math.min(Math.max(0, state.activePlate), Math.max(0, state.plates.length - 1))
   const activePlate: SynergyPlate = state.plates[activeIdx] ?? { name: 'Rep 1', raw: [], blanks: [] }
-  const hasData = useMemo(
-    () => state.plates.some((pl) => pl.raw.some((row) => row.some((v) => v.trim() !== '' && Number.isFinite(Number(v))))),
-    [state.plates],
+  const effectiveState = useMemo<SynergyState>(
+    () => (aggMode === 'single' ? { ...state, plates: [activePlate], activePlate: 0 } : state),
+    [aggMode, state, activePlate],
   )
-  const result = useMemo(() => computeSynergy(state), [state])
-  const multiRep = result.nReplicates > 1
+  const hasData = useMemo(
+    () => effectiveState.plates.some((pl) => pl.raw.some((row) => row.some((v) => v.trim() !== '' && Number.isFinite(Number(v))))),
+    [effectiveState.plates],
+  )
+  const result = useMemo(() => computeSynergy(effectiveState), [effectiveState])
+  const multiRep = aggMode === 'average' && result.nReplicates > 1
 
   const bestSlice = useMemo(
-    () => (hasData && plotMode === 'slice' ? findBestSlice(state, result, sliceNorm) : null),
-    [hasData, plotMode, state, result, sliceNorm],
+    () => (hasData && plotMode === 'slice' ? findBestSlice(effectiveState, result, sliceNorm) : null),
+    [hasData, plotMode, effectiveState, result, sliceNorm],
   )
 
   // Effective axis & fixed dose index: auto-detected max IC50 shift unless manually overridden
@@ -86,8 +99,8 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
     : (nonZeroFixed[Math.min(3, Math.max(0, nonZeroFixed.length - 1))]?.i ?? 1)
 
   const sliceData = useMemo(
-    () => (hasData && plotMode === 'slice' ? computeSliceDoseResponse(state, result, effectiveAxis, safeSliceIdx, sliceNorm) : null),
-    [hasData, state, result, plotMode, effectiveAxis, safeSliceIdx, sliceNorm],
+    () => (hasData && plotMode === 'slice' ? computeSliceDoseResponse(effectiveState, result, effectiveAxis, safeSliceIdx, sliceNorm) : null),
+    [hasData, effectiveState, result, plotMode, effectiveAxis, safeSliceIdx, sliceNorm],
   )
 
   const sliceTitle = sliceData
@@ -331,6 +344,12 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
     const text = e.clipboardData.getData('text/plain')
     if (!text.includes('\t') && !text.includes('\n')) return
     e.preventDefault()
+    const lines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n+$/, '').split('\n')
+    const maxCols = Math.max(...lines.map((l) => l.split('\t').length))
+    if (onPasteBlock && lines.length >= 2 && maxCols >= 2) {
+      onPasteBlock(text, activeIdx, activePlate.name)
+      return
+    }
     onChange(parsePastedSynergyBlock(text, state, r0, c0))
   }
 
@@ -501,8 +520,34 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
           <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileImport(f); e.target.value = '' }} />
           <button onClick={() => onChange(blankSynergyState())}>Clear</button>
-          <button onClick={() => onChange(sampleSynergyState())}>Sample (1 Rep)</button>
-          <button onClick={() => onChange(sampleSynergyTriplicateState())}>Sample (3 Reps)</button>
+          <div className="view-tabs" role="tablist" title="Single active plate vs Average of all replicates">
+            <button
+              type="button"
+              className={aggMode === 'single' ? 'active' : ''}
+              onClick={() => setAggMode('single')}
+            >
+              Single data
+            </button>
+            <button
+              type="button"
+              className={aggMode === 'average' ? 'active' : ''}
+              onClick={() => setAggMode('average')}
+            >
+              Average{state.plates.length > 1 ? ` (n=${state.plates.length})` : ''}
+            </button>
+          </div>
+          <select
+            value=""
+            title="Load sample dataset"
+            onChange={(e) => {
+              if (e.target.value === '1') onChange(sampleSynergyState())
+              if (e.target.value === '3') onChange(sampleSynergyTriplicateState())
+            }}
+          >
+            <option value="" disabled>Sample…</option>
+            <option value="1">Sample (1 Rep)</option>
+            <option value="3">Sample (3 Reps)</option>
+          </select>
           <span className="sep" />
           <button className="primary" onClick={() => exportPlot('png')}>PNG</button>
           <button onClick={() => exportPlot('svg')}>SVG</button>
@@ -548,16 +593,23 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
 
           <div className="syn-table-wrap">
             {step === 'raw' ? (
-              <table className="syn-grid">
+              <table ref={synTableRef} className="syn-grid">
                 <thead>
                   <tr>
                     <th className="corner">{state.drugRow} \ {state.drugCol}</th>
                     {state.colDoses.map((d, c) => (
                       <th key={c} className="dose-hd">
-                        <input value={d} placeholder="dose" onPaste={(e) => handleColDosePaste(c, e)} onChange={(e) => {
-                          const colDoses = state.colDoses.map((v, i) => (i === c ? e.target.value : v))
-                          onChange({ ...state, colDoses })
-                        }} />
+                        <input
+                          data-nav={`-1:${c}`}
+                          value={d}
+                          placeholder="dose"
+                          onPaste={(e) => handleColDosePaste(c, e)}
+                          onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, -1, c)}
+                          onChange={(e) => {
+                            const colDoses = state.colDoses.map((v, i) => (i === c ? e.target.value : v))
+                            onChange({ ...state, colDoses })
+                          }}
+                        />
                       </th>
                     ))}
                     {(state.blankMode === 'row' || state.blankMode === 'mean') && (
@@ -569,20 +621,37 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                   {activePlate.raw.map((row, r) => (
                     <tr key={r}>
                       <td className="dose-cell">
-                        <input value={state.rowDoses[r] ?? ''} placeholder="dose" onPaste={(e) => handleRowDosePaste(r, e)} onChange={(e) => {
-                          const rowDoses = state.rowDoses.map((v, i) => (i === r ? e.target.value : v))
-                          onChange({ ...state, rowDoses })
-                        }} />
+                        <input
+                          data-nav={`${r}:-1`}
+                          value={state.rowDoses[r] ?? ''}
+                          placeholder="dose"
+                          onPaste={(e) => handleRowDosePaste(r, e)}
+                          onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, r, -1)}
+                          onChange={(e) => {
+                            const rowDoses = state.rowDoses.map((v, i) => (i === r ? e.target.value : v))
+                            onChange({ ...state, rowDoses })
+                          }}
+                        />
                       </td>
                       {row.map((val, c) => (
                         <td key={c}>
-                          <input value={val} onChange={(e) => updateCell(r, c, e.target.value)}
-                            onPaste={(e) => handlePaste(r, c, e)} />
+                          <input
+                            data-nav={`${r}:${c}`}
+                            value={val}
+                            onChange={(e) => updateCell(r, c, e.target.value)}
+                            onPaste={(e) => handlePaste(r, c, e)}
+                            onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, r, c)}
+                          />
                         </td>
                       ))}
                       {(state.blankMode === 'row' || state.blankMode === 'mean') && (
                         <td className="blank-cell">
-                          <input value={activePlate.blanks[r] ?? ''} onChange={(e) => updateBlank(r, e.target.value)} />
+                          <input
+                            data-nav={`${r}:${state.colDoses.length}`}
+                            value={activePlate.blanks[r] ?? ''}
+                            onChange={(e) => updateBlank(r, e.target.value)}
+                            onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, r, state.colDoses.length)}
+                          />
                         </td>
                       )}
                     </tr>

@@ -10,8 +10,14 @@ export interface CellRect {
   c2: number
 }
 
+export type BlankSelection =
+  | { kind: 'none' }
+  | { kind: 'col'; index: number }
+  | { kind: 'row'; index: number }
+
 export interface DetectedRegion {
   rect: CellRect
+  blank: BlankSelection
   hasBlankCol: boolean
   isPlateReader: boolean
   hasHeaderRow: boolean
@@ -66,40 +72,83 @@ function isNumericCell(v: string | undefined): boolean {
   return t !== '' && Number.isFinite(Number(t))
 }
 
-function detectBlankColumn(grid: string[][], rect: CellRect): boolean {
+function median(arr: number[]): number {
+  const s = [...arr].sort((a, b) => a - b)
+  return s[Math.floor(s.length / 2)]
+}
+
+function isBackgroundVector(cand: number[], rest: number[], minLen: number): boolean {
+  if (cand.length < minLen || rest.length < 4) return false
+  const medC = median(cand)
+  const maxC = Math.max(...cand)
+  const maxR = Math.max(...rest)
+  if (!(medC > 0) || !(maxR > 0)) return false
+  const madC = median(cand.map((v) => Math.abs(v - medC)))
+  return maxC < maxR * 0.28 && madC / medC < 0.15
+}
+
+/** Auto-detect a Blank column or row (by explicit 'blank' header or robust median/MAD background check). */
+function detectBlankSelection(grid: string[][], rect: CellRect): BlankSelection {
   const { r1, c1, r2, c2 } = rect
   const W = c2 - c1 + 1
   const H = r2 - r1 + 1
-  if (W < 3 || H < 2) return false
 
-  // Explicit 'blank' header directly above the last column
-  const hdr = (grid[r1 - 1]?.[c2] ?? '').trim()
-  if (/^blank$/i.test(hdr)) return true
-
-  // Statistical background/blank detector:
-  // Last column is positive, very flat (CV < 12%), and much lower than the max of the rest (< 35%)
-  const lastVals: number[] = []
-  const restVals: number[] = []
-  for (let r = r1; r <= r2; r++) {
-    for (let c = c1; c <= c2; c++) {
-      const s = grid[r]?.[c]
-      if (!isNumericCell(s)) continue
-      const v = Number(s)
-      if (c === c2) lastVals.push(v)
-      else restVals.push(v)
+  // 1. Explicit 'blank' label above any column in or right next to rect
+  if (r1 > 0) {
+    for (let c = c2 + 1; c >= Math.max(0, c1 - 1); c--) {
+      if (/^blank$/i.test((grid[r1 - 1]?.[c] ?? '').trim())) {
+        return { kind: 'col', index: c }
+      }
     }
   }
-  if (lastVals.length < Math.max(2, Math.floor(H * 0.7)) || restVals.length < 4) return false
-  const median = (arr: number[]) => {
-    const s = [...arr].sort((a, b) => a - b)
-    return s[Math.floor(s.length / 2)]
+  // Explicit 'blank' label to the left of any row in or right next to rect
+  if (c1 > 0) {
+    for (let r = r2 + 1; r >= Math.max(0, r1 - 1); r--) {
+      if (/^blank$/i.test((grid[r]?.[c1 - 1] ?? '').trim())) {
+        return { kind: 'row', index: r }
+      }
+    }
   }
-  const medLast = median(lastVals)
-  const maxLast = Math.max(...lastVals)
-  const maxRest = Math.max(...restVals)
-  if (!(medLast > 0) || !(maxRest > 0)) return false
-  const madLast = median(lastVals.map((v) => Math.abs(v - medLast)))
-  return maxLast < maxRest * 0.28 && madLast / medLast < 0.15
+
+  // 2. Statistical background check on edge columns (right edge first, then left edge)
+  if (W >= 3 && H >= 2) {
+    for (const colIdx of [c2, c1]) {
+      const cand: number[] = []
+      const rest: number[] = []
+      for (let r = r1; r <= r2; r++) {
+        for (let c = c1; c <= c2; c++) {
+          const s = grid[r]?.[c]
+          if (!isNumericCell(s)) continue
+          if (c === colIdx) cand.push(Number(s))
+          else rest.push(Number(s))
+        }
+      }
+      if (isBackgroundVector(cand, rest, Math.max(2, Math.floor(H * 0.7)))) {
+        return { kind: 'col', index: colIdx }
+      }
+    }
+  }
+
+  // 3. Statistical background check on edge rows (bottom edge first, then top edge)
+  if (H >= 3 && W >= 2) {
+    for (const rowIdx of [r2, r1]) {
+      const cand: number[] = []
+      const rest: number[] = []
+      for (let r = r1; r <= r2; r++) {
+        for (let c = c1; c <= c2; c++) {
+          const s = grid[r]?.[c]
+          if (!isNumericCell(s)) continue
+          if (r === rowIdx) cand.push(Number(s))
+          else rest.push(Number(s))
+        }
+      }
+      if (isBackgroundVector(cand, rest, Math.max(2, Math.floor(W * 0.7)))) {
+        return { kind: 'row', index: rowIdx }
+      }
+    }
+  }
+
+  return { kind: 'none' }
 }
 
 /**
@@ -137,12 +186,13 @@ export function detectDataRegion(grid: string[][]): { detected: DetectedRegion |
           }
           if (r2 - r1 + 1 >= 2) {
             const rect: CellRect = { r1, c1, r2, c2 }
-            const hasBlankCol = detectBlankColumn(grid, rect)
+            const blank = detectBlankSelection(grid, rect)
             const note = (grid[r1]?.[c2 + 1] ?? '').trim() || undefined
             return {
               detected: {
                 rect,
-                hasBlankCol,
+                blank,
+                hasBlankCol: blank.kind === 'col',
                 isPlateReader: true,
                 hasHeaderRow: false,
                 hasDoseHeaders: false,
@@ -256,12 +306,13 @@ export function detectDataRegion(grid: string[][]): { detected: DetectedRegion |
     if (numCount >= 2) hasDoseHeaders = true
   }
 
-  const hasBlankCol = detectBlankColumn(grid, bestRect)
+  const blank = detectBlankSelection(grid, bestRect)
   const note = (grid[bestRect.r1]?.[bestRect.c2 + 1] ?? '').trim() || undefined
   return {
     detected: {
       rect: bestRect,
-      hasBlankCol,
+      blank,
+      hasBlankCol: blank.kind === 'col',
       isPlateReader: false,
       hasHeaderRow,
       hasDoseHeaders,
@@ -327,6 +378,17 @@ export async function readWorkbookFile(file: File): Promise<ParsedWorkbook> {
   }
 }
 
+/** Parse tab/newline-separated clipboard text into a 1-sheet ParsedWorkbook for the preview modal. */
+export function readClipboardTextToWorkbook(text: string, label = 'Clipboard (Paste)'): ParsedWorkbook {
+  const rawGrid = parseCsvToGrid(text)
+  const { grid, nRows, nCols } = normalizeGrid(rawGrid)
+  const { detected, note } = detectDataRegion(grid)
+  return {
+    fileName: label,
+    sheets: [{ name: 'Pasted Data', grid, nRows, nCols, note, detected }],
+  }
+}
+
 export function extractRect(grid: string[][], rect: CellRect): string[][] {
   const r1 = Math.min(rect.r1, rect.r2)
   const r2 = Math.max(rect.r1, rect.r2)
@@ -346,6 +408,7 @@ export function extractRect(grid: string[][], rect: CellRect): string[][] {
 export interface EditorImportConfig {
   sheetIndex: number
   rect: CellRect
+  blank: BlankSelection
   tableType: TableType
   format: TableFormat
   groups: number
@@ -359,13 +422,41 @@ export function buildEditorProjectFromSelection(
   cfg: EditorImportConfig,
 ): Project {
   const sheet = wb.sheets[cfg.sheetIndex]
-  const rawBlock = extractRect(sheet.grid, cfg.rect)
-  const headerRow = cfg.firstRowIsHeader && rawBlock.length > 1 ? rawBlock[0] : null
-  const dataRows = headerRow ? rawBlock.slice(1) : rawBlock
+  const r1 = Math.min(cfg.rect.r1, cfg.rect.r2)
+  const r2 = Math.max(cfg.rect.r1, cfg.rect.r2)
+  const c1 = Math.min(cfg.rect.c1, cfg.rect.c2)
+  const c2 = Math.max(cfg.rect.c1, cfg.rect.c2)
+
+  // Keep track of original sheet row/col indices while excluding any selected blank row/col
+  const rowIndices: number[] = []
+  for (let r = r1; r <= r2; r++) {
+    if (cfg.blank.kind === 'row' && r === cfg.blank.index) continue
+    rowIndices.push(r)
+  }
+  const colIndices: number[] = []
+  for (let c = c1; c <= c2; c++) {
+    if (cfg.blank.kind === 'col' && c === cfg.blank.index) continue
+    colIndices.push(c)
+  }
+
+  const headerRowIdx = cfg.firstRowIsHeader && rowIndices.length > 1 ? rowIndices[0] : null
+  const dataRowIndices = headerRowIdx !== null ? rowIndices.slice(1) : rowIndices
+
+  // Precompute blank fallback mean if blank col/row is selected
+  let blankFallback = 0
+  if (cfg.blank.kind === 'col') {
+    const bCol = cfg.blank.index
+    const vals = dataRowIndices.map((r) => sheet.grid[r]?.[bCol]).filter(isNumericCell).map(Number)
+    blankFallback = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0
+  } else if (cfg.blank.kind === 'row') {
+    const bRow = cfg.blank.index
+    const vals = colIndices.map((c) => sheet.grid[bRow]?.[c]).filter(isNumericCell).map(Number)
+    blankFallback = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0
+  }
 
   const k = cfg.format === 'replicates' ? Math.max(1, cfg.replicates) : 3
   const nGroups = Math.max(1, cfg.groups)
-  const nRows = Math.max(1, dataRows.length)
+  const nRows = Math.max(1, dataRowIndices.length)
 
   const proj = blankProject({
     tableType: cfg.tableType,
@@ -376,34 +467,54 @@ export function buildEditorProjectFromSelection(
   })
 
   const xOffset = cfg.firstColIsX ? 1 : 0
-  if (headerRow) {
-    if (cfg.firstColIsX && headerRow[0]) proj.xLabel = headerRow[0]
-    for (let g = 0; g < nGroups; g++) {
-      const lbl = headerRow[xOffset + g * k]
-      if (lbl) proj.groups[g] = lbl
-      else proj.groups[g] = defaultGroupName(g)
+  if (headerRowIdx !== null) {
+    if (cfg.firstColIsX && colIndices[0] !== undefined) {
+      const xl = (sheet.grid[headerRowIdx]?.[colIndices[0]] ?? '').trim()
+      if (xl) proj.xLabel = xl
     }
-  } else if (cfg.rect.r1 > 0) {
-    // Opportunistically pull column labels from the row right above selection if non-numeric text
-    const above = sheet.grid[cfg.rect.r1 - 1] ?? []
     for (let g = 0; g < nGroups; g++) {
-      const lbl = (above[cfg.rect.c1 + xOffset + g * k] ?? '').trim()
+      const colI = colIndices[xOffset + g * k]
+      const lbl = colI !== undefined ? (sheet.grid[headerRowIdx]?.[colI] ?? '').trim() : ''
+      proj.groups[g] = lbl || defaultGroupName(g)
+    }
+  } else if (r1 > 0) {
+    const above = sheet.grid[r1 - 1] ?? []
+    for (let g = 0; g < nGroups; g++) {
+      const colI = colIndices[xOffset + g * k]
+      const lbl = colI !== undefined ? (above[colI] ?? '').trim() : ''
       if (lbl && !isNumericCell(lbl) && lbl !== '<>') proj.groups[g] = lbl
     }
   }
 
+  const subtractBlank = (rawVal: string, rIdx: number, cIdx: number): string => {
+    if (cfg.blank.kind === 'none' || !isNumericCell(rawVal)) return rawVal
+    let b = blankFallback
+    if (cfg.blank.kind === 'col') {
+      const bs = sheet.grid[rIdx]?.[cfg.blank.index]
+      if (isNumericCell(bs)) b = Number(bs)
+    } else if (cfg.blank.kind === 'row') {
+      const bs = sheet.grid[cfg.blank.index]?.[cIdx]
+      if (isNumericCell(bs)) b = Number(bs)
+    }
+    const diff = Number(rawVal) - b
+    return Number.isFinite(diff) ? Number(diff.toPrecision(6)).toString() : rawVal
+  }
+
   const width = 1 + nGroups * k
-  proj.rows = dataRows.map((srcRow, ri) => {
+  proj.rows = dataRowIndices.map((rIdx, ri) => {
     const out = Array<string>(width).fill('')
-    if (cfg.firstColIsX) {
-      out[0] = srcRow[0] ?? ''
+    if (cfg.firstColIsX && colIndices[0] !== undefined) {
+      out[0] = sheet.grid[rIdx]?.[colIndices[0]] ?? ''
     } else if (cfg.tableType === 'xy') {
       out[0] = String(ri + 1)
     } else if (cfg.tableType === 'grouped') {
       out[0] = `Row ${ri + 1}`
     }
     for (let ci = 0; ci < nGroups * k; ci++) {
-      out[1 + ci] = srcRow[xOffset + ci] ?? ''
+      const cIdx = colIndices[xOffset + ci]
+      if (cIdx === undefined) continue
+      const rawVal = sheet.grid[rIdx]?.[cIdx] ?? ''
+      out[1 + ci] = subtractBlank(rawVal, rIdx, cIdx)
     }
     return out
   })
@@ -415,9 +526,11 @@ export function buildEditorProjectFromSelection(
 export interface SynergyImportConfig {
   sheetIndices: number[]
   rect: CellRect
-  lastColIsBlank: boolean
+  blank: BlankSelection
   useAboveRowAsColDoses: boolean
   useLeftColAsRowDoses: boolean
+  /** When pasting into a single active plate (e.g. Rep 2), update only that plate instead of replacing all plates. */
+  targetPlateIndex?: number
 }
 
 export function buildSynergyStateFromSelection(
@@ -433,46 +546,104 @@ export function buildSynergyStateFromSelection(
   const c1 = Math.min(cfg.rect.c1, cfg.rect.c2)
   const c2 = Math.max(cfg.rect.c1, cfg.rect.c2)
 
-  const totalCols = c2 - c1 + 1
-  const dataCols = cfg.lastColIsBlank && totalCols >= 3 ? totalCols - 1 : totalCols
-  const dataRows = Math.max(2, Math.min(24, r2 - r1 + 1))
-  const clampedCols = Math.max(2, Math.min(24, dataCols))
+  const rowIndices: number[] = []
+  for (let r = r1; r <= r2; r++) {
+    if (cfg.blank.kind === 'row' && r === cfg.blank.index) continue
+    rowIndices.push(r)
+  }
+  const colIndices: number[] = []
+  for (let c = c1; c <= c2; c++) {
+    if (cfg.blank.kind === 'col' && c === cfg.blank.index) continue
+    colIndices.push(c)
+  }
+
+  const dataRows = Math.max(2, Math.min(24, rowIndices.length))
+  const clampedCols = Math.max(2, Math.min(24, colIndices.length))
+  const useRows = rowIndices.slice(0, dataRows)
+  const useCols = colIndices.slice(0, clampedCols)
 
   const refSheet = chosen[0]
   const colDoses = Array.from({ length: clampedCols }, (_, c) => {
-    if (cfg.useAboveRowAsColDoses && r1 > 0) {
-      return refSheet.grid[r1 - 1]?.[c1 + c] ?? ''
+    const cIdx = useCols[c]
+    if (cfg.useAboveRowAsColDoses && r1 > 0 && cIdx !== undefined) {
+      return refSheet.grid[r1 - 1]?.[cIdx] ?? ''
     }
     return cur.colDoses.length === clampedCols ? (cur.colDoses[c] ?? '') : ''
   })
   const rowDoses = Array.from({ length: dataRows }, (_, r) => {
-    if (cfg.useLeftColAsRowDoses && c1 > 0) {
-      return refSheet.grid[r1 + r]?.[c1 - 1] ?? ''
+    const rIdx = useRows[r]
+    if (cfg.useLeftColAsRowDoses && c1 > 0 && rIdx !== undefined) {
+      return refSheet.grid[rIdx]?.[c1 - 1] ?? ''
     }
     return cur.rowDoses.length === dataRows ? (cur.rowDoses[r] ?? '') : ''
   })
 
-  const plates: SynergyPlate[] = chosen.map((sh) => {
-    const raw = Array.from({ length: dataRows }, (_, r) =>
-      Array.from({ length: clampedCols }, (_, c) => sh.grid[r1 + r]?.[c1 + c] ?? ''),
-    )
-    const blanks = Array.from({ length: dataRows }, (_, r) =>
-      cfg.lastColIsBlank && totalCols >= 3 ? (sh.grid[r1 + r]?.[c1 + clampedCols] ?? '') : '',
-    )
+  const buildPlate = (sh: WorkbookSheet, fallbackName?: string): SynergyPlate => {
+    const raw = Array.from({ length: dataRows }, (_, r) => {
+      const rIdx = useRows[r]
+      return Array.from({ length: clampedCols }, (_, c) => {
+        const cIdx = useCols[c]
+        return rIdx !== undefined && cIdx !== undefined ? (sh.grid[rIdx]?.[cIdx] ?? '') : ''
+      })
+    })
+    let blanks: string[]
+    if (cfg.blank.kind === 'col') {
+      const bCol = cfg.blank.index
+      blanks = Array.from({ length: dataRows }, (_, r) => {
+        const rIdx = useRows[r]
+        return rIdx !== undefined ? (sh.grid[rIdx]?.[bCol] ?? '') : ''
+      })
+    } else if (cfg.blank.kind === 'row') {
+      const bRow = cfg.blank.index
+      // Store blank row values (used with blankMode = 'mean')
+      const bVals = useCols.map((cIdx) => sh.grid[bRow]?.[cIdx] ?? '').filter((v) => v.trim() !== '')
+      blanks = Array.from({ length: dataRows }, (_, r) => bVals[r] ?? bVals[0] ?? '')
+    } else {
+      blanks = Array<string>(dataRows).fill('')
+    }
     return {
-      name: sh.note ? `${sh.name} (${sh.note})` : sh.name,
+      name: fallbackName ?? (sh.note ? `${sh.name} (${sh.note})` : sh.name),
       raw,
       blanks,
     }
-  })
+  }
 
+  const nextBlankMode =
+    cfg.blank.kind === 'col' ? 'row'
+      : cfg.blank.kind === 'row' ? 'mean'
+        : (cur.blankMode === 'row' || cur.blankMode === 'mean' ? 'none' : cur.blankMode)
+
+  // If pasting into a specific active plate (e.g. user clicked "+ Rep" and pasted into Rep 2), keep other plates!
+  if (cfg.targetPlateIndex !== undefined && chosen.length === 1) {
+    const tIdx = Math.min(Math.max(0, cfg.targetPlateIndex), cur.plates.length - 1)
+    const plates = cur.plates.map((pl, idx) => {
+      if (idx === tIdx) return buildPlate(chosen[0], pl.name)
+      return {
+        ...pl,
+        raw: Array.from({ length: dataRows }, (_, r) =>
+          Array.from({ length: clampedCols }, (_, c) => pl.raw[r]?.[c] ?? ''),
+        ),
+        blanks: Array.from({ length: dataRows }, (_, r) => pl.blanks[r] ?? ''),
+      }
+    })
+    return {
+      ...cur,
+      rowDoses,
+      colDoses,
+      plates,
+      activePlate: tIdx,
+      blankMode: nextBlankMode,
+    }
+  }
+
+  const plates: SynergyPlate[] = chosen.map((sh) => buildPlate(sh))
   return {
     ...cur,
-    title: wb.fileName.replace(/\.[^.]+$/, ''),
+    title: wb.fileName === 'Clipboard (Paste)' ? cur.title : wb.fileName.replace(/\.[^.]+$/, ''),
     rowDoses,
     colDoses,
     plates,
     activePlate: 0,
-    blankMode: cfg.lastColIsBlank && totalCols >= 3 ? 'row' : (cur.blankMode === 'row' ? 'none' : cur.blankMode),
+    blankMode: nextBlankMode,
   }
 }

@@ -300,6 +300,11 @@ button.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.1); }
 }
 .preview-grid thead th.pg-rn { z-index: 3; }
 .preview-grid th.pg-hdr-sel, .preview-grid td.pg-hdr-sel { background: #dbeafe; color: #1d4ed8; }
+.preview-grid th.pg-hdr-blank, .preview-grid td.pg-hdr-blank { background: #fde68a; color: #92400e; font-weight: 800; }
+.preview-grid .pg-clickable { cursor: pointer; }
+.preview-grid .pg-clickable:hover { filter: brightness(0.95); }
+.blank-row { padding-top: 6px; border-top: 1px dashed #e2e8f0; }
+.blank-tip { font-size: 11.5px; color: #64748b; font-weight: 400; }
 .preview-grid td { cursor: cell; text-align: right; color: #334155; }
 .preview-grid td.pg-sel { background: #dbeafe; color: #0f172a; font-weight: 600; }
 .preview-grid td.pg-blank { background: #fef3c7; color: #92400e; font-weight: 600; }

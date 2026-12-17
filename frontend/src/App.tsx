@@ -14,7 +14,7 @@ import {
 } from './project'
 import { blankSynergyState, type SynergyState } from './engine/synergy'
 import {
-  buildEditorProjectFromSelection, buildSynergyStateFromSelection, readWorkbookFile,
+  buildEditorProjectFromSelection, buildSynergyStateFromSelection, readClipboardTextToWorkbook, readWorkbookFile,
   type ParsedWorkbook,
 } from './engine/spreadsheetImport'
 import { ImportWizardModal } from './components/ImportWizardModal'
@@ -51,7 +51,12 @@ export default function App() {
   const [synergyState, setSynergyState] = useState<SynergyState>(blankSynergyState)
   const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
-  const [pendingImport, setPendingImport] = useState<{ workbook: ParsedWorkbook; mode: 'editor' | 'synergy' } | null>(null)
+  const [pendingImport, setPendingImport] = useState<{
+    workbook: ParsedWorkbook
+    mode: 'editor' | 'synergy'
+    targetPlateIndex?: number
+    targetPlateName?: string
+  } | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const dragCounterRef = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -520,6 +525,14 @@ export default function App() {
             onDownload={download}
             onError={setError}
             onImportFile={(f) => void openImportWizard(f, 'synergy')}
+            onPasteBlock={(text, targetPlateIndex, targetPlateName) => {
+              setPendingImport({
+                workbook: readClipboardTextToWorkbook(text),
+                mode: 'synergy',
+                targetPlateIndex,
+                targetPlateName,
+              })
+            }}
           />
         </Suspense>
       ) : view === 'layout' ? (
@@ -538,7 +551,16 @@ export default function App() {
         <div className="pane left">
           <h2>Data table <small>{TABLE_LABELS[project.tableType]} · {project.tableType === 'column' && project.format === 'replicates' ? 'Raw values' : FORMAT_LABELS[project.format]}</small></h2>
           <TableSetup project={project} onApply={(shape) => setProject((p) => reshape(p, shape))} />
-          <DataGrid project={project} onChange={setProject} />
+          <DataGrid
+            project={project}
+            onChange={setProject}
+            onPasteBlock={(text) => {
+              setPendingImport({
+                workbook: readClipboardTextToWorkbook(text),
+                mode: 'editor',
+              })
+            }}
+          />
         </div>
         <div className="pane right">
           {!graphVisible ? (
@@ -690,6 +712,8 @@ export default function App() {
           <ImportWizardModal
             mode="synergy"
             workbook={pendingImport.workbook}
+            targetPlateIndex={pendingImport.targetPlateIndex}
+            targetPlateName={pendingImport.targetPlateName}
             onCancel={() => setPendingImport(null)}
             onConfirmSynergy={(cfg) => {
               setSynergyState((cur) => buildSynergyStateFromSelection(pendingImport.workbook, cfg, cur))
