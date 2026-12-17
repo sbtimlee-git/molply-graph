@@ -181,11 +181,37 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       const zRange = zLoNum !== undefined || zHiNum !== undefined
         ? [zLoNum ?? Math.min(-absMax, ...flat), zHiNum ?? Math.max(absMax, ...flat)]
         : undefined
+
+      const interpDose = (doses: number[], labels: string[], u: number): string => {
+        const n = doses.length
+        if (!n) return ''
+        const clamped = Math.min(Math.max(u, 0), n - 1)
+        const nearest = Math.round(clamped)
+        if (Math.abs(clamped - nearest) < 1e-6) return labels[nearest] || String(doses[nearest])
+        const i = Math.min(Math.floor(clamped), n - 2)
+        const t = clamped - i
+        const a = doses[i], b = doses[i + 1]
+        const v = a > 0 && b > 0 ? a * Math.pow(b / a, t) : a + (b - a) * t
+        return Number(v.toPrecision(3)).toString()
+      }
+      const xHover = surf.x.map((ux) => interpDose(result.colDoses, xLabels, ux))
+      const yHover = surf.y.map((uy) => interpDose(result.rowDoses, yLabels, uy))
+      const colUnit = state.colUnit ? ` ${state.colUnit}` : ''
+      const rowUnit = state.rowUnit ? ` ${state.rowUnit}` : ''
+      const hoverText = surf.z.map((row, ry) =>
+        row.map((zv, cx) => {
+          const zTxt = Number.isFinite(zv) ? `${zv >= 0 ? '+' : ''}${zv.toFixed(2)}%` : '—'
+          return `${state.drugCol}: ${xHover[cx]}${colUnit}<br>${state.drugRow}: ${yHover[ry]}${rowUnit}<br>Synergy: ${zTxt}`
+        }),
+      )
+
       Plotly.react(el, [{
         type: 'surface',
         x: surf.x,
         y: surf.y,
         z: surf.z,
+        text: hoverText,
+        hoverinfo: 'text',
         colorscale: synColorscale,
         cmin: -absMax,
         cmax: absMax,
@@ -196,6 +222,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
         colorbar: { title: { text: 'Synergy (%)' }, thickness: 14 },
       } as unknown as Plotly.Data], {
         title: { text: state.title || `${state.drugRow} × ${state.drugCol} (${state.method.toUpperCase()})`, font: { size: 15 } },
+        hoverlabel: { align: 'left' },
         scene: {
           aspectmode: 'manual',
           aspectratio: { x: scaleX, y: scaleY, z: scaleZ },
