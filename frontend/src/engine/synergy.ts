@@ -589,3 +589,281 @@ ${parts.join('\n')}
 </svg>`
   return { svg, width: W, height: H }
 }
+
+// ------------------------------------------------------------------ 3D Smooth Bicubic Surface
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t, t3 = t2 * t
+  return 0.5 * (
+    2 * p1 +
+    (-p0 + p2) * t +
+    (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+    (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+  )
+}
+
+function interp1D(arr: number[], u: number): number {
+  const n = arr.length
+  if (n === 0) return NaN
+  if (n === 1) return arr[0]
+  const i = Math.min(Math.max(Math.floor(u), 0), n - 2)
+  const t = u - i
+  const p0 = arr[Math.max(0, i - 1)]
+  const p1 = arr[i]
+  const p2 = arr[i + 1]
+  const p3 = arr[Math.min(n - 1, i + 2)]
+  return catmullRom(p0, p1, p2, p3, t)
+}
+
+/** Smoothly upsample an R×C matrix into a curved 3D surface grid preserving original [0..C-1] × [0..R-1] coordinates. */
+export function upsampleBicubic(zIn: number[][], factor = 8): { x: number[]; y: number[]; z: number[][] } {
+  const R = zIn.length
+  const C = zIn[0]?.length ?? 0
+  if (R < 2 || C < 2) {
+    return { x: Array.from({ length: C }, (_, i) => i), y: Array.from({ length: R }, (_, i) => i), z: zIn }
+  }
+  const clean = zIn.map((row) => row.map((v) => (Number.isFinite(v) ? v : 0)))
+  const nX = (C - 1) * factor + 1
+  const nY = (R - 1) * factor + 1
+  const x = Array.from({ length: nX }, (_, i) => i / factor)
+  const y = Array.from({ length: nY }, (_, i) => i / factor)
+
+  // Interpolate along columns for each original row
+  const tmp: number[][] = clean.map((row) => x.map((ux) => interp1D(row, ux)))
+  // Interpolate along rows for each fine column
+  const z: number[][] = Array.from({ length: nY }, () => new Array<number>(nX))
+  for (let cx = 0; cx < nX; cx++) {
+    const col = tmp.map((row) => row[cx])
+    for (let ry = 0; ry < nY; ry++) z[ry][cx] = interp1D(col, y[ry])
+  }
+  return { x, y, z }
+}
+
+// ------------------------------------------------------------------ Slice Dose-Response Comparison
+export interface SliceSeries {
+  name: string
+  mean: (number | null)[]
+  sd: (number | null)[]
+  sem: (number | null)[]
+  n: number[]
+  replicates: (number | null)[][] // doses x plates
+  curveX: number[]
+  curveY: number[]
+  ic50: number | null
+  hillSlope: number | null
+  rSquared: number | null
+}
+
+export interface SliceComparison {
+  axis: 'col' | 'row'
+  varyingDrug: string
+  varyingUnit: string
+  fixedDrug: string
+  fixedUnit: string
+  fixedDose: number
+  fixedLabel: string
+  normalizeToZero: boolean
+  doses: number[]
+  doseLabels: string[]
+  xPlot: number[]
+  ctrl: SliceSeries
+  combo: SliceSeries
+  foldShift: number | null
+}
+
+export function computeSliceDoseResponse(
+  st: SynergyState,
+  res: SynergyResult,
+  axis: 'col' | 'row',
+  fixedIdx: number,
+  normalizeToZero: boolean,
+): SliceComparison {
+  // axis === 'col': fix Column drug at fixedIdx (vs 0), vary Row drug across rows
+  // axis === 'row': fix Row drug at fixedIdx (vs 0), vary Column drug across cols
+  const varyingDrug = axis === 'col' ? st.drugRow : st.drugCol
+  const varyingUnit = axis === 'col' ? st.rowUnit : st.colUnit
+  const fixedDrug = axis === 'col' ? st.drugCol : st.drugRow
+  const fixedUnit = axis === 'col' ? st.colUnit : st.rowUnit
+  const doses = axis === 'col' ? res.rowDoses : res.colDoses
+  const doseLabels = axis === 'col' ? st.rowDoses : st.colDoses
+  const fixedDoses = axis === 'col' ? res.colDoses : res.rowDoses
+  const fixedLabels = axis === 'col' ? st.colDoses : st.rowDoses
+
+  const zeroFixedIdx = Math.max(0, fixedDoses.findIndex((d) => d === 0))
+  const safeFixedIdx = Math.min(Math.max(0, fixedIdx), fixedDoses.length - 1)
+  const zeroVarIdx = doses.findIndex((d) => d === 0)
+
+  const posDoses = doses.filter((d) => d > 0)
+  const minPos = posDoses.length ? Math.min(...posDoses) : 1
+  const maxPos = posDoses.length ? Math.max(...posDoses) : 10
+  const logMin = Math.log10(minPos)
+  const logMax = Math.log10(maxPos)
+  // Place dose = 0 neatly to the left of minPos on the log10 axis (Prism / reference plot style)
+  const zeroX = logMin - Math.max(0.65, (logMax - logMin) * 0.22)
+  const xPlot = doses.map((d) => (d > 0 ? Math.log10(d) : zeroX))
+
+  const validPlates = res.perPlate.filter((p) => !p.error)
+  const plates = validPlates.length ? validPlates : res.perPlate
+
+  const buildSeries = (fIdx: number, label: string): SliceSeries => {
+    const replicates: (number | null)[][] = doses.map((_, vi) =>
+      plates.map((pl) => {
+        const v = axis === 'col' ? pl.viabilityPct[vi]?.[fIdx] : pl.viabilityPct[fIdx]?.[vi]
+        if (v === null || v === undefined) return null
+        if (!normalizeToZero || zeroVarIdx < 0) return v
+        const base = axis === 'col' ? pl.viabilityPct[zeroVarIdx]?.[fIdx] : pl.viabilityPct[fIdx]?.[zeroVarIdx]
+        if (base === null || base === undefined || base === 0) return v
+        return (v / base) * 100
+      }),
+    )
+
+    const mean: (number | null)[] = []
+    const sd: (number | null)[] = []
+    const sem: (number | null)[] = []
+    const nArr: number[] = []
+    const fitX: number[] = []
+    const fitY: number[] = []
+
+    replicates.forEach((vals, vi) => {
+      const ok = vals.filter((v): v is number => v !== null && Number.isFinite(v))
+      nArr.push(ok.length)
+      if (!ok.length) { mean.push(null); sd.push(null); sem.push(null); return }
+      const m = ok.reduce((a, b) => a + b, 0) / ok.length
+      const s = ok.length > 1 ? Math.sqrt(ok.reduce((a, b) => a + (b - m) ** 2, 0) / (ok.length - 1)) : null
+      mean.push(cleanNum(m))
+      sd.push(s === null ? null : cleanNum(s))
+      sem.push(s === null ? null : cleanNum(s / Math.sqrt(ok.length)))
+      if (doses[vi] > 0) {
+        const lx = Math.log10(doses[vi])
+        for (const yv of ok) { fitX.push(lx); fitY.push(yv) }
+      }
+    })
+
+    let curveX: number[] = [], curveY: number[] = []
+    let ic50: number | null = null, hillSlope: number | null = null, rSquared: number | null = null
+
+    if (fitX.length >= 4) {
+      try {
+        const boundedInhib = {
+          ...MODELS['inhibitor_ic50'],
+          bounds: [[-10, 80, logMin - 2, 0.2], [30, 115, logMax + 2, 8]] as [number[], number[]],
+        }
+        const fit = fitModel(boundedInhib, fitX, fitY, {
+          xRange: [zeroX, logMax + (logMax - logMin) * 0.05],
+          nCurve: 160,
+        })
+        curveX = fit.curve_x.map((v) => v ?? NaN)
+        curveY = fit.curve_y.map((v) => v ?? NaN)
+        const p: Record<string, number> = {}
+        fit.params.forEach((q) => { p[q.name] = q.value ?? NaN })
+        ic50 = cleanNum(Math.pow(10, p.LogIC50))
+        hillSlope = cleanNum(p.HillSlope)
+        rSquared = fit.r_squared
+      } catch { /* leave curve empty if fit fails */ }
+    }
+
+    return { name: label, mean, sd, sem, n: nArr, replicates, curveX, curveY, ic50, hillSlope, rSquared }
+  }
+
+  const unitSuffix = fixedUnit ? ` ${fixedUnit}` : ''
+  const ctrl = buildSeries(zeroFixedIdx, `${fixedDrug} ${fixedLabels[zeroFixedIdx] || '0'}${unitSuffix}`)
+  const combo = buildSeries(safeFixedIdx, `${fixedDrug} ${fixedLabels[safeFixedIdx] || fixedDoses[safeFixedIdx]}${unitSuffix}`)
+  const foldShift = ctrl.ic50 && combo.ic50 && combo.ic50 > 0 ? cleanNum(ctrl.ic50 / combo.ic50) : null
+
+  return {
+    axis,
+    varyingDrug,
+    varyingUnit,
+    fixedDrug,
+    fixedUnit,
+    fixedDose: fixedDoses[safeFixedIdx],
+    fixedLabel: fixedLabels[safeFixedIdx] || String(fixedDoses[safeFixedIdx]),
+    normalizeToZero,
+    doses,
+    doseLabels,
+    xPlot,
+    ctrl,
+    combo,
+    foldShift,
+  }
+}
+
+/** Pure TS vector SVG renderer for the Slice Dose-Response comparison graph. */
+export function renderSliceToSvg(
+  slice: SliceComparison,
+  errKind: 'sd' | 'sem',
+  title: string,
+): { svg: string; width: number; height: number } {
+  const W = 540, H = 400
+  const mL = 68, mR = 24, mT = 40, mB = 56
+  const pW = W - mL - mR, pH = H - mT - mB
+  const xLo = Math.min(...slice.xPlot) - 0.18
+  const xHi = Math.max(...slice.xPlot) + 0.18
+  const yLo = 0, yHi = 112
+  const sx = (v: number) => mL + ((v - xLo) / (xHi - xLo || 1)) * pW
+  const sy = (v: number) => mT + pH - ((v - yLo) / (yHi - yLo)) * pH
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+  const g: string[] = []
+  // Light grid
+  for (const yt of [0, 20, 40, 60, 80, 100]) {
+    g.push(`<line x1="${mL}" y1="${sy(yt).toFixed(1)}" x2="${mL + pW}" y2="${sy(yt).toFixed(1)}" stroke="#e2e8f0" stroke-width="0.8"/>`)
+  }
+
+  const drawSeries = (ser: SliceSeries, color: string, square: boolean) => {
+    if (ser.curveX.length > 1) {
+      const pts = ser.curveX.map((cx, i) => `${i === 0 ? 'M' : 'L'}${sx(cx).toFixed(1)},${sy(ser.curveY[i]).toFixed(1)}`).join(' ')
+      g.push(`<path d="${pts}" fill="none" stroke="${color}" stroke-width="2.2"/>`)
+    }
+    const errs = errKind === 'sd' ? ser.sd : ser.sem
+    ser.mean.forEach((mv, i) => {
+      if (mv === null) return
+      const px = sx(slice.xPlot[i]), py = sy(mv)
+      const ev = errs[i]
+      if (ev && ev > 0) {
+        const y1 = sy(mv + ev), y2 = sy(mv - ev)
+        g.push(`<line x1="${px.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${px.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${color}" stroke-width="1.4"/>`)
+        g.push(`<line x1="${(px - 3.5).toFixed(1)}" y1="${y1.toFixed(1)}" x2="${(px + 3.5).toFixed(1)}" y2="${y1.toFixed(1)}" stroke="${color}" stroke-width="1.4"/>`)
+        g.push(`<line x1="${(px - 3.5).toFixed(1)}" y1="${y2.toFixed(1)}" x2="${(px + 3.5).toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${color}" stroke-width="1.4"/>`)
+      }
+      if (square) {
+        g.push(`<rect x="${(px - 4).toFixed(1)}" y="${(py - 4).toFixed(1)}" width="8" height="8" fill="${color}"/>`)
+      } else {
+        g.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="4.2" fill="${color}"/>`)
+      }
+    })
+  }
+
+  drawSeries(slice.ctrl, '#000000', false)
+  drawSeries(slice.combo, '#E41A1C', true)
+
+  // Axes
+  g.push(`<line x1="${mL}" y1="${mT + pH}" x2="${mL + pW}" y2="${mT + pH}" stroke="#000" stroke-width="2"/>`)
+  g.push(`<line x1="${mL}" y1="${mT}" x2="${mL}" y2="${mT + pH}" stroke="#000" stroke-width="2"/>`)
+  slice.xPlot.forEach((xv, i) => {
+    const px = sx(xv)
+    g.push(`<line x1="${px.toFixed(1)}" y1="${mT + pH}" x2="${px.toFixed(1)}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.8"/>`)
+    g.push(`<text x="${px.toFixed(1)}" y="${mT + pH + 19}" text-anchor="middle" font-size="11" font-weight="700">${esc(slice.doseLabels[i] || String(slice.doses[i]))}</text>`)
+  })
+  for (const yt of [0, 20, 40, 60, 80, 100]) {
+    const py = sy(yt)
+    g.push(`<line x1="${mL - 5}" y1="${py.toFixed(1)}" x2="${mL}" y2="${py.toFixed(1)}" stroke="#000" stroke-width="1.8"/>`)
+    g.push(`<text x="${mL - 9}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" font-weight="700">${yt}</text>`)
+  }
+
+  // Labels & legend
+  g.push(`<text x="${mL + pW / 2}" y="${H - 12}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(slice.varyingDrug)} Concentration${slice.varyingUnit ? ` (${esc(slice.varyingUnit)})` : ''}</text>`)
+  g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${slice.normalizeToZero ? 'Relative Cell Viability (%)' : 'Cell Viability (%)'}</text>`)
+  g.push(`<text x="${mL + pW / 2}" y="22" text-anchor="middle" font-size="14" font-weight="700">${esc(title)}</text>`)
+
+  const lx = mL + pW - 190, ly = mT + 14
+  g.push(`<rect x="${lx - 10}" y="${ly - 12}" width="194" height="46" fill="white" fill-opacity="0.9" stroke="#cbd5e1" rx="4"/>`)
+  g.push(`<line x1="${lx}" y1="${ly}" x2="${lx + 18}" y2="${ly}" stroke="#000" stroke-width="2"/><circle cx="${lx + 9}" cy="${ly}" r="3.5" fill="#000"/><text x="${lx + 24}" y="${ly + 4}" font-size="11" font-weight="700">${esc(slice.ctrl.name)}</text>`)
+  g.push(`<line x1="${lx}" y1="${ly + 20}" x2="${lx + 18}" y2="${ly + 20}" stroke="#E41A1C" stroke-width="2"/><rect x="${lx + 5.5}" y="${ly + 16.5}" width="7" height="7" fill="#E41A1C"/><text x="${lx + 24}" y="${ly + 24}" font-size="11" font-weight="700">${esc(slice.combo.name)}</text>`)
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
+<rect width="100%" height="100%" fill="white"/>
+${g.join('\n')}
+</svg>`
+  return { svg, width: W, height: H }
+}
+

@@ -3,7 +3,8 @@ import Plotly from 'plotly.js-dist-min'
 import type { ExportFormat } from '../api'
 import { exportSvgAs } from '../engine/export'
 import {
-  computeSynergy, importSynergyFile, renderSynergyToSvg, sampleSynergyState, sampleSynergyTriplicateState,
+  computeSliceDoseResponse, computeSynergy, importSynergyFile, renderSliceToSvg, renderSynergyToSvg,
+  sampleSynergyState, sampleSynergyTriplicateState, upsampleBicubic,
   type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
 } from '../engine/synergy'
 
@@ -15,7 +16,7 @@ interface Props {
 }
 
 type StepTab = 'raw' | 'blank' | 'viab' | 'syn'
-type PlotMode = 'heatmap2d' | 'surface3d' | 'viab2d'
+type PlotMode = 'heatmap2d' | 'surface3d' | 'viab2d' | 'slice'
 
 function fmt(v: number | null, dec = 2): string {
   if (v === null || !Number.isFinite(v)) return '—'
@@ -27,6 +28,21 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
   const [plotMode, setPlotMode] = useState<PlotMode>('heatmap2d')
   const [nRows, setNRows] = useState(state.rowDoses.length)
   const [nCols, setNCols] = useState(state.colDoses.length)
+
+  // 3D Surface controls (smooth bicubic + independent X/Y/Z axis scaling)
+  const [smooth3d, setSmooth3d] = useState(true)
+  const [scaleX, setScaleX] = useState(1.2)
+  const [scaleY, setScaleY] = useState(1.2)
+  const [scaleZ, setScaleZ] = useState(0.7)
+  const [zMinStr, setZMinStr] = useState('')
+  const [zMaxStr, setZMaxStr] = useState('')
+
+  // Slice Dose-Response comparison controls (fix 1 drug at 0 vs chosen dose)
+  const [sliceAxis, setSliceAxis] = useState<'col' | 'row'>('col')
+  const [sliceIdx, setSliceIdx] = useState(4) // default: 100 nM CBS201133 in sample
+  const [sliceNorm, setSliceNorm] = useState(true)
+  const [sliceErr, setSliceErr] = useState<'sd' | 'sem'>('sd')
+
   const plotRef = useRef<HTMLDivElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -40,7 +56,26 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
   const result = useMemo(() => computeSynergy(state), [state])
   const multiRep = result.nReplicates > 1
 
-  // Render Plotly 2D Heatmap or 3D Surface
+  // Keep sliceIdx valid when matrix dimensions change
+  const fixedDoses = sliceAxis === 'col' ? result.colDoses : result.rowDoses
+  const fixedLabels = sliceAxis === 'col' ? state.colDoses : state.rowDoses
+  const nonZeroFixed = fixedDoses
+    .map((d, i) => ({ d, i, label: fixedLabels[i] || String(d) }))
+    .filter((o) => o.d > 0)
+  const safeSliceIdx = nonZeroFixed.some((o) => o.i === sliceIdx)
+    ? sliceIdx
+    : (nonZeroFixed[Math.min(3, Math.max(0, nonZeroFixed.length - 1))]?.i ?? 1)
+
+  const sliceData = useMemo(
+    () => (plotMode === 'slice' ? computeSliceDoseResponse(state, result, sliceAxis, safeSliceIdx, sliceNorm) : null),
+    [state, result, plotMode, sliceAxis, safeSliceIdx, sliceNorm],
+  )
+
+  const sliceTitle = sliceData
+    ? `${sliceData.normalizeToZero ? 'Normalized ' : ''}${sliceData.varyingDrug} Dose–Response (${sliceData.fixedDrug} 0 vs ${sliceData.fixedLabel}${sliceData.fixedUnit ? ` ${sliceData.fixedUnit}` : ''})`
+    : ''
+
+  // Render Plotly 2D Heatmap, Smooth 3D Surface, % Viability, or Slice Dose-Response Curve
   useEffect(() => {
     const el = plotRef.current
     if (!el) return
@@ -52,6 +87,60 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       [0, '#08306b'], [0.25, '#4292c6'], [0.5, '#f7f7f7'], [0.75, '#ef6548'], [1, '#67001f'],
     ]
 
+    if (plotMode === 'slice' && sliceData) {
+      const makeErr = (ser: typeof sliceData.ctrl) => {
+        const arr = (sliceErr === 'sd' ? ser.sd : ser.sem).map((v) => v ?? 0)
+        return arr.some((v) => v > 0) ? { type: 'data' as const, array: arr, visible: true, thickness: 1.5, width: 4 } : undefined
+      }
+      const traces: Plotly.Data[] = []
+      if (sliceData.ctrl.curveX.length) {
+        traces.push({
+          type: 'scatter', mode: 'lines', x: sliceData.ctrl.curveX, y: sliceData.ctrl.curveY,
+          name: `${sliceData.ctrl.name} (4PL Fit)`, line: { color: '#000000', width: 2.4 }, hoverinfo: 'skip',
+        })
+      }
+      if (sliceData.combo.curveX.length) {
+        traces.push({
+          type: 'scatter', mode: 'lines', x: sliceData.combo.curveX, y: sliceData.combo.curveY,
+          name: `${sliceData.combo.name} (4PL Fit)`, line: { color: '#E41A1C', width: 2.4 }, hoverinfo: 'skip',
+        })
+      }
+      traces.push({
+        type: 'scatter', mode: 'markers', x: sliceData.xPlot, y: sliceData.ctrl.mean,
+        error_y: makeErr(sliceData.ctrl),
+        name: `${sliceData.ctrl.name} (Data)`,
+        marker: { color: '#000000', symbol: 'circle', size: 8 },
+        customdata: sliceData.doseLabels,
+        hovertemplate: `${sliceData.varyingDrug}: %{customdata}<br>Viability: %{y:.1f}%<extra>${sliceData.ctrl.name}</extra>`,
+      })
+      traces.push({
+        type: 'scatter', mode: 'markers', x: sliceData.xPlot, y: sliceData.combo.mean,
+        error_y: makeErr(sliceData.combo),
+        name: `${sliceData.combo.name} (Data)`,
+        marker: { color: '#E41A1C', symbol: 'square', size: 8 },
+        customdata: sliceData.doseLabels,
+        hovertemplate: `${sliceData.varyingDrug}: %{customdata}<br>Viability: %{y:.1f}%<extra>${sliceData.combo.name}</extra>`,
+      })
+
+      Plotly.react(el, traces, {
+        title: { text: sliceTitle, font: { size: 14.5, color: '#0f172a' } },
+        xaxis: {
+          title: { text: `${sliceData.varyingDrug} Concentration${sliceData.varyingUnit ? ` (${sliceData.varyingUnit})` : ''}` },
+          tickmode: 'array', tickvals: sliceData.xPlot, ticktext: sliceData.doseLabels,
+          showline: true, linewidth: 2, linecolor: '#000', ticks: 'outside', tickwidth: 1.5, gridcolor: '#e2e8f0',
+        },
+        yaxis: {
+          title: { text: sliceData.normalizeToZero ? 'Relative Cell Viability (%)' : 'Cell Viability (%)' },
+          range: [0, 112],
+          showline: true, linewidth: 2, linecolor: '#000', ticks: 'outside', tickwidth: 1.5, gridcolor: '#e2e8f0',
+        },
+        legend: { x: 0.98, y: 0.98, xanchor: 'right', yanchor: 'top', bgcolor: 'rgba(255,255,255,0.88)', bordercolor: '#e2e8f0', borderwidth: 1 },
+        margin: { l: 68, r: 22, t: 48, b: 56 },
+        paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
+      }, { responsive: true, displaylogo: false })
+      return
+    }
+
     if (plotMode === 'viab2d') {
       const z = result.viabilityPct.map((row) => row.map((v) => v ?? NaN))
       const annotations: Partial<Plotly.Annotations>[] = []
@@ -60,8 +149,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
         const sd = result.viabilitySd[r][c]
         const text = multiRep && sd !== null && sd > 0 ? `${v.toFixed(1)}<br><sub>±${sd.toFixed(1)}</sub>` : v.toFixed(1)
         annotations.push({
-          x: c, y: r, text,
-          showarrow: false,
+          x: c, y: r, text, showarrow: false,
           font: { size: multiRep ? 10.5 : 11, color: v < 40 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
         })
       }))
@@ -87,16 +175,34 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
     const absMax = Math.max(10, ...flat.map((v) => Math.abs(v)))
 
     if (plotMode === 'surface3d') {
+      const surf = smooth3d ? upsampleBicubic(z, 8) : { x: xIdx, y: yIdx, z }
+      const zLoNum = zMinStr.trim() !== '' && Number.isFinite(Number(zMinStr)) ? Number(zMinStr) : undefined
+      const zHiNum = zMaxStr.trim() !== '' && Number.isFinite(Number(zMaxStr)) ? Number(zMaxStr) : undefined
+      const zRange = zLoNum !== undefined || zHiNum !== undefined
+        ? [zLoNum ?? Math.min(-absMax, ...flat), zHiNum ?? Math.max(absMax, ...flat)]
+        : undefined
       Plotly.react(el, [{
-        type: 'surface', z, x: xIdx, y: yIdx,
-        colorscale: synColorscale, cmin: -absMax, cmax: absMax,
+        type: 'surface',
+        x: surf.x,
+        y: surf.y,
+        z: surf.z,
+        colorscale: synColorscale,
+        cmin: -absMax,
+        cmax: absMax,
+        lighting: { ambient: 0.65, diffuse: 0.75, specular: 0.2, roughness: 0.65 },
+        contours: {
+          z: { show: true, usecolormap: true, highlightcolor: '#475569', project: { z: true } },
+        },
         colorbar: { title: { text: 'Synergy (%)' }, thickness: 14 },
       } as unknown as Plotly.Data], {
         title: { text: state.title || `${state.drugRow} × ${state.drugCol} (${state.method.toUpperCase()})`, font: { size: 15 } },
         scene: {
+          aspectmode: 'manual',
+          aspectratio: { x: scaleX, y: scaleY, z: scaleZ },
           xaxis: { title: { text: `${state.drugCol} (${state.colUnit})` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
           yaxis: { title: { text: `${state.drugRow} (${state.rowUnit})` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels },
-          zaxis: { title: { text: 'Synergy (%)' } },
+          zaxis: { title: { text: 'Synergy (%)' }, ...(zRange ? { range: zRange } : {}) },
+          camera: { eye: { x: 1.55, y: 1.55, z: 1.05 } },
         },
         margin: { l: 10, r: 10, t: 46, b: 10 },
         paper_bgcolor: '#ffffff',
@@ -104,7 +210,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       return
     }
 
-    // 2D annotated diverging Synergy Heatmap
+    // Default: 2D annotated diverging Synergy Heatmap
     const annotations: Partial<Plotly.Annotations>[] = []
     z.forEach((row, r) => row.forEach((v, c) => {
       if (!Number.isFinite(v)) return
@@ -112,8 +218,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       const dark = Math.abs(v / absMax) > 0.55
       const text = multiRep && sd !== null && sd > 0 ? `<b>${v.toFixed(1)}</b><br><sub>±${sd.toFixed(1)}</sub>` : v.toFixed(1)
       annotations.push({
-        x: c, y: r, text,
-        showarrow: false,
+        x: c, y: r, text, showarrow: false,
         font: { size: multiRep ? 10.5 : 11.5, color: dark ? '#ffffff' : '#1e293b', family: 'Arial, sans-serif' },
       })
     }))
@@ -136,7 +241,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
       margin: { l: 74, r: 24, t: 48, b: 60 },
       paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
     }, { responsive: true, displaylogo: false })
-  }, [state, result, plotMode, multiRep])
+  }, [state, result, plotMode, multiRep, smooth3d, scaleX, scaleY, scaleZ, zMinStr, zMaxStr, sliceData, sliceErr, sliceTitle])
 
   const setField = <K extends keyof SynergyState>(k: K, v: SynergyState[K]) => onChange({ ...state, [k]: v })
 
@@ -215,8 +320,23 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
     }
   }
 
-  const exportHeatmap = async (format: ExportFormat) => {
+  const exportPlot = async (format: ExportFormat) => {
     try {
+      if (plotMode === 'slice' && sliceData) {
+        const { svg, width, height } = renderSliceToSvg(sliceData, sliceErr, sliceTitle)
+        const blob = await exportSvgAs(svg, width, height, format, 300)
+        const base = `${sliceData.varyingDrug}_vs_${sliceData.fixedDrug}_${sliceData.fixedLabel}`.replace(/[^a-z0-9_-]+/gi, '_')
+        onDownload(blob, `${base}.${format}`)
+        return
+      }
+      if (plotMode === 'surface3d' && plotRef.current) {
+        const imgFmt = format === 'svg' ? 'svg' : 'png'
+        const dataUrl = await Plotly.toImage(plotRef.current, { format: imgFmt, width: 1200, height: 900, scale: 2 })
+        const blob = await (await fetch(dataUrl)).blob()
+        const base = (state.title || `${state.drugRow}_${state.drugCol}_3d`).replace(/[^a-z0-9_-]+/gi, '_')
+        onDownload(blob, `${base}.${imgFmt}`)
+        return
+      }
       const { svg, width, height } = renderSynergyToSvg(state, result)
       const blob = await exportSvgAs(svg, width, height, format, 300)
       const base = (state.title || `${state.drugRow}_${state.drugCol}_synergy`).replace(/[^a-z0-9_-]+/gi, '_')
@@ -294,9 +414,9 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
           <button onClick={() => onChange(sampleSynergyState())}>Sample (1 Rep)</button>
           <button onClick={() => onChange(sampleSynergyTriplicateState())}>Sample (3 Reps)</button>
           <span className="sep" />
-          <button className="primary" onClick={() => exportHeatmap('png')}>PNG</button>
-          <button onClick={() => exportHeatmap('svg')}>SVG</button>
-          <button onClick={() => exportHeatmap('pdf')}>PDF</button>
+          <button className="primary" onClick={() => exportPlot('png')}>PNG</button>
+          <button onClick={() => exportPlot('svg')}>SVG</button>
+          <button onClick={() => exportPlot('pdf')}>PDF</button>
           <button onClick={exportCsv}>CSV</button>
         </div>
       </div>
@@ -396,7 +516,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
                         const cls = step === 'syn' && v !== null
                           ? (v >= 5 ? 'cell-pos' : v <= -5 ? 'cell-neg' : '')
                           : ''
-                        const dec = step === 'blank' ? 4 : step === 'viab' ? 1 : 1
+                        const dec = step === 'blank' ? 4 : 1
                         return (
                           <td key={c} className={cls}>
                             {fmt(v, dec)}
@@ -423,6 +543,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
               <button className={plotMode === 'heatmap2d' ? 'active' : ''} onClick={() => setPlotMode('heatmap2d')}>2D Synergy</button>
               <button className={plotMode === 'surface3d' ? 'active' : ''} onClick={() => setPlotMode('surface3d')}>3D Surface</button>
               <button className={plotMode === 'viab2d' ? 'active' : ''} onClick={() => setPlotMode('viab2d')}>% Viability</button>
+              <button className={plotMode === 'slice' ? 'active' : ''} onClick={() => setPlotMode('slice')}>Slice Curve</button>
             </div>
           </div>
 
@@ -438,7 +559,7 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
             <div className="syn-kpi">
               <small>Peak Synergy</small>
               <strong>
-                {result.maxScore ? `+${result.maxScore.value.toFixed(1)}` : '—'}
+                {result.maxScore ? `${result.maxScore.value >= 0 ? '+' : ''}${result.maxScore.value.toFixed(1)}` : '—'}
                 {multiRep && result.maxScore?.sd ? ` ± ${result.maxScore.sd.toFixed(1)}` : ''}
               </strong>
               <span>{result.maxScore ? `${result.maxScore.rowDose} × ${result.maxScore.colDose}` : '—'}</span>
@@ -454,6 +575,77 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
               <span>Single agent</span>
             </div>
           </div>
+
+          {plotMode === 'surface3d' && (
+            <div className="syn-controls">
+              <label className="check">
+                <input type="checkbox" checked={smooth3d} onChange={(e) => setSmooth3d(e.target.checked)} />
+                Smooth curved surface
+              </label>
+              <label>
+                X scale
+                <input type="range" min={0.3} max={2.5} step={0.1} value={scaleX} onChange={(e) => setScaleX(+e.target.value)} />
+                <span>{scaleX.toFixed(1)}</span>
+              </label>
+              <label>
+                Y scale
+                <input type="range" min={0.3} max={2.5} step={0.1} value={scaleY} onChange={(e) => setScaleY(+e.target.value)} />
+                <span>{scaleY.toFixed(1)}</span>
+              </label>
+              <label>
+                Z scale
+                <input type="range" min={0.2} max={2.5} step={0.1} value={scaleZ} onChange={(e) => setScaleZ(+e.target.value)} />
+                <span>{scaleZ.toFixed(1)}</span>
+              </label>
+              <label>
+                Z range
+                <input value={zMinStr} placeholder="auto" onChange={(e) => setZMinStr(e.target.value)} style={{ width: 46 }} />
+                –
+                <input value={zMaxStr} placeholder="auto" onChange={(e) => setZMaxStr(e.target.value)} style={{ width: 46 }} />
+              </label>
+              <button type="button" onClick={() => { setScaleX(1.2); setScaleY(1.2); setScaleZ(0.7); setZMinStr(''); setZMaxStr(''); setSmooth3d(true) }}>
+                Reset
+              </button>
+            </div>
+          )}
+
+          {plotMode === 'slice' && sliceData && (
+            <div className="syn-controls slice-bar">
+              <label>
+                Fix drug
+                <select value={sliceAxis} onChange={(e) => setSliceAxis(e.target.value as 'col' | 'row')}>
+                  <option value="col">Column: {state.drugCol} (compare {state.drugRow})</option>
+                  <option value="row">Row: {state.drugRow} (compare {state.drugCol})</option>
+                </select>
+              </label>
+              <label>
+                Dose (vs 0)
+                <select value={safeSliceIdx} onChange={(e) => setSliceIdx(+e.target.value)}>
+                  {nonZeroFixed.map((o) => (
+                    <option key={o.i} value={o.i}>{o.label} {sliceData.fixedUnit}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={sliceNorm} onChange={(e) => setSliceNorm(e.target.checked)} />
+                Normalize at 0 = 100%
+              </label>
+              <label>
+                Error
+                <select value={sliceErr} onChange={(e) => setSliceErr(e.target.value as 'sd' | 'sem')}>
+                  <option value="sd">SD</option>
+                  <option value="sem">SEM</option>
+                </select>
+              </label>
+              <div className="slice-badges">
+                <span><b>{sliceData.ctrl.name}</b> IC50: {fmt(sliceData.ctrl.ic50, 3)} {sliceData.varyingUnit}</span>
+                <span className="combo-ic50"><b>{sliceData.combo.name}</b> IC50: {fmt(sliceData.combo.ic50, 3)} {sliceData.varyingUnit}</span>
+                {sliceData.foldShift !== null && (
+                  <span className="fold-badge">IC50 shift: <b>{sliceData.foldShift.toFixed(2)}×</b></span>
+                )}
+              </div>
+            </div>
+          )}
 
           <div ref={plotRef} className="plot syn-plot" />
         </div>
