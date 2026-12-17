@@ -14,6 +14,7 @@ interface Props {
   onChange: (next: SynergyState) => void
   onDownload: (blob: Blob, filename: string) => void
   onError: (msg: string) => void
+  onImportFile?: (file: File) => void
 }
 
 type StepTab = 'raw' | 'blank' | 'viab' | 'syn'
@@ -24,7 +25,7 @@ function fmt(v: number | null, dec = 2): string {
   return Number(v.toFixed(dec)).toString()
 }
 
-export function SynergyView({ state, onChange, onDownload, onError }: Props) {
+export function SynergyView({ state, onChange, onDownload, onError, onImportFile }: Props) {
   const [step, setStep] = useState<StepTab>('raw')
   const [plotMode, setPlotMode] = useState<PlotMode>('heatmap2d')
   const [nRows, setNRows] = useState(state.rowDoses.length)
@@ -395,6 +396,10 @@ export function SynergyView({ state, onChange, onDownload, onError }: Props) {
   }
 
   const handleFileImport = async (f: File) => {
+    if (onImportFile) {
+      onImportFile(f)
+      return
+    }
     try {
       const next = await importSynergyFile(f, state)
       onChange(next)

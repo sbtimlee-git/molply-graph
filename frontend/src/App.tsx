@@ -8,11 +8,16 @@ import { ResultsTable } from './components/ResultsTable'
 import { GroupResults } from './components/GroupResults'
 import {
   alignStyle, blankProject, createPanel, defaultLayout, equationParams, buildGroupsRequest, buildRequest, COLUMN_TESTS,
-  defaultGroupName, FORMAT_LABELS, GROUPED_TESTS, parseCell, projectFromGrid, reshape, sampleBindingProject,
+  defaultGroupName, FORMAT_LABELS, GROUPED_TESTS, parseCell, reshape, sampleBindingProject,
   sampleColumnProject, sampleEnzymeProject, sampleGroupedProject, sampleProject, sampleSummaryProject,
   TABLE_LABELS, withDefaults, type GroupError, type LayoutPanel, type LayoutState, type Project,
 } from './project'
 import { blankSynergyState, type SynergyState } from './engine/synergy'
+import {
+  buildEditorProjectFromSelection, buildSynergyStateFromSelection, readWorkbookFile,
+  type ParsedWorkbook,
+} from './engine/spreadsheetImport'
+import { ImportWizardModal } from './components/ImportWizardModal'
 import './App.css'
 
 const loadGraphView = () => import('./components/GraphView').then((m) => ({ default: m.GraphView }))
@@ -46,6 +51,9 @@ export default function App() {
   const [synergyState, setSynergyState] = useState<SynergyState>(blankSynergyState)
   const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
+  const [pendingImport, setPendingImport] = useState<{ workbook: ParsedWorkbook; mode: 'editor' | 'synergy' } | null>(null)
+  const [dragOver, setDragOver] = useState(false)
+  const dragCounterRef = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
   const projRef = useRef<HTMLInputElement>(null)
 
@@ -164,13 +172,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groupsKey, graphVisible])
 
-  const openData = async (f: File) => {
+  const openImportWizard = async (f: File, targetMode: 'editor' | 'synergy') => {
     try {
-      const grid = await api.upload(f)
-      setProject(projectFromGrid(grid.columns, grid.rows))
+      const workbook = await readWorkbookFile(f)
+      setPendingImport({ workbook, mode: targetMode })
+      setError(null)
     } catch (e) {
       setError((e as Error).message)
     }
+  }
+
+  const openData = async (f: File) => {
+    await openImportWizard(f, view === 'synergy' ? 'synergy' : 'editor')
   }
 
   const openProject = async (f: File) => {
@@ -180,6 +193,38 @@ export default function App() {
       setProject(withDefaults(p))
     } catch (e) {
       setError((e as Error).message)
+    }
+  }
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    dragCounterRef.current += 1
+    setDragOver(true)
+  }
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+  }
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer.types.includes('Files')) return
+    e.preventDefault()
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1)
+    if (dragCounterRef.current === 0) setDragOver(false)
+  }
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault()
+    dragCounterRef.current = 0
+    setDragOver(false)
+    const file = e.dataTransfer.files?.[0]
+    if (!file) return
+    if (/\.json$/i.test(file.name)) {
+      void openProject(file)
+    } else if (/\.(xlsx|xls|xlsm|csv|tsv|txt)$/i.test(file.name)) {
+      void openImportWizard(file, view === 'synergy' ? 'synergy' : 'editor')
+    } else {
+      setError(`Unsupported file type: ${file.name} (expected .xlsx, .xls, .csv, .tsv, or .json)`)
     }
   }
 
@@ -239,7 +284,25 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div
+      className="app"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dragOver && (
+        <div className="drop-overlay">
+          <div className="drop-overlay-box">
+            <strong>Excel (.xlsx) / CSV 파일을 여기에 놓으세요</strong>
+            <span>
+              {view === 'synergy'
+                ? 'Synergy 모드: 시트 선택(Replicate 추가) 및 데이터 영역 미리보기가 열립니다'
+                : 'Editor 모드: 시트 선택, Input Data 형식 확인 및 영역 미리보기가 열립니다'}
+            </span>
+          </div>
+        </div>
+      )}
       <header className="toolbar">
         <div className="brand">MolPly-Graph</div>
         <div className="view-tabs" role="tablist">
@@ -456,6 +519,7 @@ export default function App() {
             onChange={setSynergyState}
             onDownload={download}
             onError={setError}
+            onImportFile={(f) => void openImportWizard(f, 'synergy')}
           />
         </Suspense>
       ) : view === 'layout' ? (
@@ -619,6 +683,33 @@ export default function App() {
           </>)}
         </div>
       </main>
+      )}
+
+      {pendingImport && (
+        pendingImport.mode === 'synergy' ? (
+          <ImportWizardModal
+            mode="synergy"
+            workbook={pendingImport.workbook}
+            onCancel={() => setPendingImport(null)}
+            onConfirmSynergy={(cfg) => {
+              setSynergyState((cur) => buildSynergyStateFromSelection(pendingImport.workbook, cfg, cur))
+              setPendingImport(null)
+              setView('synergy')
+            }}
+          />
+        ) : (
+          <ImportWizardModal
+            mode="editor"
+            workbook={pendingImport.workbook}
+            onCancel={() => setPendingImport(null)}
+            onConfirmEditor={(cfg) => {
+              const next = buildEditorProjectFromSelection(pendingImport.workbook, cfg)
+              setProject((p) => ({ ...next, layout: p.layout }))
+              setPendingImport(null)
+              setView('editor')
+            }}
+          />
+        )
       )}
     </div>
   )
