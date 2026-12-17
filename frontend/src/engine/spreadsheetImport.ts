@@ -90,12 +90,16 @@ function detectBlankColumn(grid: string[][], rect: CellRect): boolean {
     }
   }
   if (lastVals.length < Math.max(2, Math.floor(H * 0.7)) || restVals.length < 4) return false
-  const meanLast = lastVals.reduce((a, b) => a + b, 0) / lastVals.length
+  const median = (arr: number[]) => {
+    const s = [...arr].sort((a, b) => a - b)
+    return s[Math.floor(s.length / 2)]
+  }
+  const medLast = median(lastVals)
+  const maxLast = Math.max(...lastVals)
   const maxRest = Math.max(...restVals)
-  if (!(meanLast > 0) || !(maxRest > 0)) return false
-  const sdLast = Math.sqrt(lastVals.reduce((a, b) => a + (b - meanLast) ** 2, 0) / lastVals.length)
-  const cvLast = sdLast / meanLast
-  return meanLast < maxRest * 0.35 && cvLast < 0.12
+  if (!(medLast > 0) || !(maxRest > 0)) return false
+  const madLast = median(lastVals.map((v) => Math.abs(v - medLast)))
+  return maxLast < maxRest * 0.28 && madLast / medLast < 0.15
 }
 
 /**
@@ -294,7 +298,7 @@ function normalizeGrid(aoa: unknown[][]): { grid: string[][]; nRows: number; nCo
     return Array.from({ length: nCols }, (_, c) => {
       const v = src[c]
       if (v === null || v === undefined) return ''
-      if (typeof v === 'number') return Number.isFinite(v) ? String(v) : ''
+      if (typeof v === 'number') return Number.isFinite(v) ? Number(v.toPrecision(7)).toString() : ''
       return String(v).trim()
     })
   })

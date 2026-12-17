@@ -274,7 +274,7 @@ button.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.1); }
 .sheet-pill button { border: none; background: transparent; padding: 3px 6px; font-size: 12px; font-weight: 600; color: #334155; }
 .sheet-pill.selected button { color: #1d4ed8; }
 .sheet-pill-btn { padding: 4px 10px; font-size: 12px; font-weight: 600; border-radius: 6px; }
-.sheet-pill-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sheet-pill-btn.active, .sheet-pill-btn.active:hover { background: var(--accent); border-color: var(--accent); color: #fff; }
 .sheet-pill-btn.empty { opacity: 0.45; }
 
 .import-opts-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font-size: 12px; }
