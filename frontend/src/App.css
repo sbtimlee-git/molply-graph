@@ -48,6 +48,12 @@ button:disabled { opacity: .45; cursor: default; }
 .grid .role input { font-weight: 400; font-size: 12px; color: var(--accent); }
 .xbadge { display: block; text-align: center; font-weight: 800; padding: 4px; }
 .grid td.excluded input { color: #3a6cf0; font-style: italic; text-decoration: line-through; background: #f1f5ff; }
+.grid th.blank-hd { background: #fef3c7; color: #92400e; font-size: 11.5px; padding: 4px 6px; text-align: center; }
+.grid td.blank-cell { background: #fffbeb; }
+.grid td.readonly-cell { text-align: right; padding: 5px 6px; font-variant-numeric: tabular-nums; color: #334155; background: #fafbfd; }
+.editor-step-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.editor-blank-sel { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: #475569; }
+.editor-blank-sel select { padding: 3px 6px; font-size: 12px; }
 .grid-actions { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
 .hint { color: #8a93a3; font-size: 12px; margin-left: 6px; }
 

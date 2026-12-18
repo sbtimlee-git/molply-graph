@@ -150,7 +150,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         name: `${sliceData.ctrl.name} (Data)`,
         marker: { color: '#000000', symbol: 'circle', size: 8 },
         customdata: sliceData.doseLabels,
-        hovertemplate: `${sliceData.varyingDrug}: %{customdata}<br>Viability: %{y:.1f}%<extra>${sliceData.ctrl.name}</extra>`,
+        hovertemplate: `${sliceData.varyingDrug}: %{customdata}<br>Value: %{y:.1f}%<extra>${sliceData.ctrl.name}</extra>`,
       })
       traces.push({
         type: 'scatter', mode: 'markers', x: sliceData.xPlot, y: sliceData.combo.mean,
@@ -158,7 +158,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         name: `${sliceData.combo.name} (Data)`,
         marker: { color: '#E41A1C', symbol: 'square', size: 8 },
         customdata: sliceData.doseLabels,
-        hovertemplate: `${sliceData.varyingDrug}: %{customdata}<br>Viability: %{y:.1f}%<extra>${sliceData.combo.name}</extra>`,
+        hovertemplate: `${sliceData.varyingDrug}: %{customdata}<br>Value: %{y:.1f}%<extra>${sliceData.combo.name}</extra>`,
       })
 
       Plotly.react(el, traces, {
@@ -169,7 +169,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
           showline: true, linewidth: 2, linecolor: '#000', ticks: 'outside', tickwidth: 1.5, gridcolor: '#e2e8f0',
         },
         yaxis: {
-          title: { text: sliceData.normalizeToZero ? 'Relative Cell Viability (%)' : 'Cell Viability (%)' },
+          title: { text: sliceData.normalizeToZero ? 'Relative (%)' : '%' },
           range: [0, 112],
           showline: true, linewidth: 2, linecolor: '#000', ticks: 'outside', tickwidth: 1.5, gridcolor: '#e2e8f0',
         },
@@ -195,11 +195,11 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
       Plotly.react(el, [{
         type: 'heatmap', z, x: xIdx, y: yIdx,
         colorscale: 'YlGnBu', zmin: 0, zmax: 100, reversescale: true,
-        colorbar: { title: { text: 'Viability (%)' }, thickness: 14 },
-        hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>Viability: %{z:.1f}%<extra></extra>`,
+        colorbar: { title: { text: '%' }, thickness: 14 },
+        hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>%: %{z:.1f}%<extra></extra>`,
         customdata: yLabels.map((yl) => xLabels.map((xl) => [yl, xl])),
       } as unknown as Plotly.Data], {
-        title: { text: `${state.title || 'Dose–response'} — % Viability${multiRep ? ` (n=${result.nReplicates})` : ''}`, font: { size: 15, color: '#0f172a' } },
+        title: { text: `${state.title || 'Dose–response'} — %${multiRep ? ` (n=${result.nReplicates})` : ''}`, font: { size: 15, color: '#0f172a' } },
         xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
         yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
         annotations,
@@ -515,8 +515,8 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
       mat.forEach((row, r) => lines.push([state.rowDoses[r], ...row.map((v) => (v === null ? '' : v.toFixed(dec)))].map(q).join(',')))
       lines.push('')
     }
-    dump(`% Viability (${multiRep ? `Mean of ${result.nReplicates} reps` : 'Rep 1'})`, result.viabilityPct, 4)
-    if (multiRep) dump('% Viability SD', result.viabilitySd, 4)
+    dump(`% (${multiRep ? `Mean of ${result.nReplicates} reps` : 'Rep 1'})`, result.viabilityPct, 4)
+    if (multiRep) dump('% SD', result.viabilitySd, 4)
     dump(`Synergy Score (${state.method.toUpperCase()}, %${multiRep ? ' Mean' : ''})`, result.synergy, 2)
     if (multiRep) dump(`Synergy Score SD (${state.method.toUpperCase()})`, result.synergySd, 2)
     result.perPlate.forEach((pl) => dump(`Synergy (${pl.name})`, pl.synergy, 2))
@@ -529,7 +529,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
     <div className="synergy-page">
       <div className="layout-bar">
         <label>
-          Model
+          {t('model')}
           <select value={state.method} onChange={(e) => setField('method', e.target.value as SynergyMethod)}>
             <option value="bliss">Bliss Independence</option>
             <option value="hsa">HSA (Highest Single Agent)</option>
@@ -538,10 +538,10 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
           </select>
         </label>
         <label>
-          Input
+          {t('input')}
           <select value={state.inputMode} onChange={(e) => setField('inputMode', e.target.value as SynergyInputMode)}>
-            <option value="raw_viability">Raw absorbance/RLU (higher = viable)</option>
-            <option value="viability_pct">% Viability (0–100)</option>
+            <option value="raw_viability">Raw absorbance/RLU (higher = 100%)</option>
+            <option value="viability_pct">% (0–100)</option>
             <option value="inhibition_pct">% Inhibition (0–100)</option>
           </select>
         </label>
@@ -644,7 +644,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
             {([
               ['raw', `1. Raw + Blank (${activePlate.name})`],
               ['blank', `2. Blank Sub. (${activePlate.name})`],
-              ['viab', multiRep ? `3. % Viability (Mean ± SD)` : '3. % Viability'],
+              ['viab', multiRep ? `3. % (Mean ± SD)` : '3. %'],
               ['syn', multiRep ? `4. Synergy (Mean ± SD)` : '4. Synergy Matrix'],
             ] as [StepTab, string][]).map(([id, lbl]) => (
               <button key={id} className={step === id ? 'active' : ''} onClick={() => setStep(id)}>{lbl}</button>
@@ -759,7 +759,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
             <div className="view-tabs">
               <button className={plotMode === 'heatmap2d' ? 'active' : ''} onClick={() => setPlotMode('heatmap2d')}>2D Synergy</button>
               <button className={plotMode === 'surface3d' ? 'active' : ''} onClick={() => setPlotMode('surface3d')}>3D Surface</button>
-              <button className={plotMode === 'viab2d' ? 'active' : ''} onClick={() => setPlotMode('viab2d')}>% Viability</button>
+              <button className={plotMode === 'viab2d' ? 'active' : ''} onClick={() => setPlotMode('viab2d')}>%</button>
               <button className={plotMode === 'slice' ? 'active' : ''} onClick={() => setPlotMode('slice')}>Slice Curve</button>
             </div>
           </div>

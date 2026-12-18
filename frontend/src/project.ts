@@ -110,6 +110,9 @@ export function equationParams(eq: string): string[] {
   return out
 }
 
+export type EditorBlankMode = 'none' | 'row' | 'mean'
+export type EditorDataMode = 'raw' | 'blank_sub' | 'pct'
+
 export interface Project {
   version: 2
   tableType: TableType
@@ -131,6 +134,9 @@ export interface Project {
   groups: string[] // data set names (one header block each)
   replicates: number // sub-columns per data set when format === 'replicates'
   rows: string[][] // [x, set0 sub0, set0 sub1, …, set1 sub0, …] raw cell text
+  blanks?: string[] // optional per-row blank values (shown as rightmost column)
+  blankMode?: EditorBlankMode
+  editorDataMode?: EditorDataMode
   excluded: string[] // "row:col" keys (col = index into a row array)
   model: string
   xTransform: XTransform
@@ -200,6 +206,84 @@ export function parseCell(s: string): Num {
   if (t === '') return null
   const v = Number(t)
   return Number.isFinite(v) ? v : null
+}
+
+/**
+ * Compute derived Editor rows for 'blank_sub' (Raw - Blank) or 'pct' (% normalized to control row = 100%).
+ * Keeps raw cells & blank values completely non-destructive.
+ */
+export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): string[][] {
+  if (mode === 'raw') return p.rows
+  const R = p.rows.length
+  const k = subcolCount(p)
+  const bMode = p.blankMode ?? 'none'
+  const bVals = Array.from({ length: R }, (_, r) => parseCell(p.blanks?.[r] ?? ''))
+  const validB = bVals.filter((v): v is number => v !== null)
+  const meanB = validB.length ? validB.reduce((a, b) => a + b, 0) / validB.length : 0
+
+  const isYValueCol = (c: number) => {
+    if (c === 0) return false
+    if (p.format === 'replicates') return true
+    return (c - 1) % k === 0 // only Mean column in Mean/SD/N or Mean/SEM/N
+  }
+
+  const subNum: (number | null)[][] = p.rows.map((row, r) => {
+    const b = bMode === 'row' ? (bVals[r] ?? meanB) : bMode === 'mean' ? meanB : 0
+    return row.map((cell, c) => {
+      if (!isYValueCol(c)) return null
+      const v = parseCell(cell)
+      return v === null ? null : v - b
+    })
+  })
+
+  if (mode === 'blank_sub') {
+    return p.rows.map((row, r) =>
+      row.map((cell, c) => {
+        if (!isYValueCol(c)) return cell
+        const v = subNum[r][c]
+        return v === null ? '' : Number(v.toPrecision(6)).toString()
+      }),
+    )
+  }
+
+  // mode === 'pct': normalize each data set to its control row (X == 0 if present, else row 0) = 100%
+  let ctrlR = 0
+  if (p.tableType === 'xy') {
+    const zIdx = p.rows.findIndex((row) => parseCell(row[0] ?? '') === 0)
+    if (zIdx >= 0) ctrlR = zIdx
+  }
+  const allCtrl = (subNum[ctrlR] ?? []).filter((v): v is number => v !== null && v !== 0)
+  const globalCtrl = allCtrl.length ? allCtrl.reduce((a, b) => a + b, 0) / allCtrl.length : null
+
+  const groupCtrl: (number | null)[] = p.groups.map((_, g) => {
+    const vals: number[] = []
+    for (let s = 0; s < k; s++) {
+      const c = 1 + g * k + s
+      if (!isYValueCol(c)) continue
+      const v = subNum[ctrlR]?.[c]
+      if (v !== null && v !== undefined && v !== 0) vals.push(v)
+    }
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : globalCtrl
+  })
+
+  return p.rows.map((row, r) =>
+    row.map((cell, c) => {
+      if (!isYValueCol(c)) return cell
+      const v = subNum[r][c]
+      if (v === null) return ''
+      const g = Math.floor((c - 1) / k)
+      const base = groupCtrl[g]
+      if (base === null || base === undefined || base === 0) return ''
+      return Number(((v / base) * 100).toFixed(2)).toString()
+    }),
+  )
+}
+
+/** Return a Project whose rows reflect the active Editor data mode (raw / blank_sub / pct). */
+export function effectiveEditorProject(p: Project): Project {
+  const mode = p.editorDataMode ?? 'raw'
+  if (mode === 'raw') return p
+  return { ...p, rows: computeEditorDerivedRows(p, mode) }
 }
 
 /**

@@ -7,10 +7,11 @@ import { TableSetup } from './components/TableSetup'
 import { ResultsTable } from './components/ResultsTable'
 import { GroupResults } from './components/GroupResults'
 import {
-  alignStyle, blankProject, createPanel, defaultLayout, equationParams, buildGroupsRequest, buildRequest, COLUMN_TESTS,
-  defaultGroupName, FORMAT_LABELS, GROUPED_TESTS, parseCell, reshape, sampleBindingProject,
-  sampleColumnProject, sampleEnzymeProject, sampleGroupedProject, sampleProject, sampleSummaryProject,
-  TABLE_LABELS, withDefaults, type GroupError, type LayoutPanel, type LayoutState, type Project,
+  alignStyle, blankProject, createPanel, defaultLayout, effectiveEditorProject, equationParams,
+  buildGroupsRequest, buildRequest, COLUMN_TESTS, defaultGroupName, FORMAT_LABELS, GROUPED_TESTS,
+  parseCell, reshape, sampleBindingProject, sampleColumnProject, sampleEnzymeProject,
+  sampleGroupedProject, sampleProject, sampleSummaryProject, TABLE_LABELS, withDefaults,
+  type GroupError, type LayoutPanel, type LayoutState, type Project,
 } from './project'
 import { blankSynergyState, type SynergyState } from './engine/synergy'
 import {
@@ -72,7 +73,7 @@ export default function App() {
   const addCurrentToLayout = () => {
     setProject((p) => {
       const cur = p.layout ?? defaultLayout()
-      return { ...p, layout: { ...cur, panels: [...cur.panels, createPanel(p)] } }
+      return { ...p, layout: { ...cur, panels: [...cur.panels, createPanel(effectiveEditorProject(p))] } }
     })
     setAddedFlash(true)
     setTimeout(() => setAddedFlash(false), 1400)
@@ -92,9 +93,10 @@ export default function App() {
     }
     return [...map.entries()]
   }, [models])
-  const request = useMemo(() => buildRequest(project), [project])
+  const effProject = useMemo(() => effectiveEditorProject(project), [project])
+  const request = useMemo(() => buildRequest(effProject), [effProject])
   const requestKey = isXY ? JSON.stringify(request) : ''
-  const groupsRequest = useMemo(() => buildGroupsRequest(project), [project])
+  const groupsRequest = useMemo(() => buildGroupsRequest(effProject), [effProject])
   const groupsKey = isXY ? '' : JSON.stringify(groupsRequest)
   const model = models.find((m) => m.id === project.model)
   const graphStyle = useMemo(

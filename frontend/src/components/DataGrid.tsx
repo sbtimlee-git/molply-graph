@@ -1,5 +1,8 @@
-import { useRef, type ClipboardEvent } from 'react'
-import { colIndex, defaultGroupName, subcolCount, subcolLabels, type Project } from '../project'
+import { useMemo, useRef, type ClipboardEvent } from 'react'
+import {
+  colIndex, computeEditorDerivedRows, defaultGroupName, subcolCount, subcolLabels,
+  type EditorBlankMode, type EditorDataMode, type Project,
+} from '../project'
 import { handleGridKeyNav } from '../utils/gridNav'
 import { useI18n } from '../i18n'
 
@@ -10,12 +13,11 @@ interface Props {
 }
 
 /**
- * Prism-style XY data table: an X column plus one header block per data set,
- * each with fixed sub-columns (Y1…Yn, or Mean/SD/N). Right-click a value to
- * exclude/include it.
+ * Prism-style XY/Column/Grouped data table with optional rightmost Blank column
+ * and non-destructive Raw+Blank -> Blank Sub. -> % preprocessing tabs.
  */
 export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const tableRef = useRef<HTMLTableElement>(null)
   const excluded = new Set(p.excluded)
   const k = subcolCount(p)
@@ -25,10 +27,31 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
   const grouped = p.tableType === 'grouped'
   const showSub = !(column && p.format === 'replicates')
 
+  const blankMode: EditorBlankMode = p.blankMode ?? 'none'
+  const dataMode: EditorDataMode = p.editorDataMode ?? 'raw'
+  const showBlankCol = blankMode !== 'none'
+
+  const derivedRows = useMemo(
+    () => (dataMode === 'raw' ? p.rows : computeEditorDerivedRows(p, dataMode)),
+    [p, dataMode],
+  )
+
   const setCell = (r: number, c: number, v: string) => {
     const rows = p.rows.map((row) => [...row])
     rows[r][c] = v
     onChange({ ...p, rows })
+  }
+
+  const setBlankCell = (r: number, v: string) => {
+    const blanks = Array.from({ length: p.rows.length }, (_, i) => (i === r ? v : (p.blanks?.[i] ?? '')))
+    onChange({ ...p, blanks })
+  }
+
+  const setBlankMode = (nextMode: EditorBlankMode) => {
+    const blanks = nextMode === 'none'
+      ? p.blanks
+      : Array.from({ length: p.rows.length }, (_, i) => p.blanks?.[i] ?? '')
+    onChange({ ...p, blankMode: nextMode, blanks })
   }
 
   const setGroupName = (g: number, name: string) => {
@@ -45,11 +68,19 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
     onChange({ ...p, excluded: [...next] })
   }
 
-  const addRow = () => onChange({ ...p, rows: [...p.rows, Array(width).fill('')] })
-  const removeRow = () => p.rows.length > 1 && onChange({ ...p, rows: p.rows.slice(0, -1) })
+  const addRow = () => onChange({
+    ...p,
+    rows: [...p.rows, Array(width).fill('')],
+    blanks: showBlankCol ? [...Array.from({ length: p.rows.length }, (_, i) => p.blanks?.[i] ?? ''), ''] : p.blanks,
+  })
+  const removeRow = () => p.rows.length > 1 && onChange({
+    ...p,
+    rows: p.rows.slice(0, -1),
+    blanks: p.blanks ? p.blanks.slice(0, -1) : undefined,
+  })
 
   // Paste a block copied from Excel/Sheets (tab-separated) starting at (r, c).
-  // For 2D blocks (≥2 rows × ≥2 cols), opens the preview modal so the user can verify region, format & Blank.
+  // For 2D blocks (≥2 rows × ≥2 cols), opens the preview modal so the user can verify region, transpose & Blank.
   const onPaste = (e: ClipboardEvent<HTMLInputElement>, r: number, c: number) => {
     const text = e.clipboardData.getData('text').replace(/\r/g, '')
     if (!/[\t\n]/.test(text.trim())) return
@@ -89,6 +120,13 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
 
   const cellInput = (r: number, c: number, isX: boolean) => {
     const ex = excluded.has(`${r}:${c}`)
+    if (dataMode !== 'raw') {
+      return (
+        <td key={c} className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''} readonly-cell`}>
+          <span>{derivedRows[r]?.[c] ?? ''}</span>
+        </td>
+      )
+    }
     return (
       <td key={c} className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''}`}>
         <input
@@ -110,6 +148,33 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
 
   return (
     <div className="grid-wrap">
+      <div className="editor-step-bar">
+        <div className="step-tabs" style={{ marginBottom: 0 }}>
+          {([
+            ['raw', showBlankCol ? '1. Raw + Blank' : '1. Raw'],
+            ['blank_sub', '2. Blank Sub.'],
+            ['pct', '3. %'],
+          ] as [EditorDataMode, string][]).map(([id, lbl]) => (
+            <button
+              key={id}
+              type="button"
+              className={dataMode === id ? 'active' : ''}
+              onClick={() => onChange({ ...p, editorDataMode: id })}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+        <label className="editor-blank-sel">
+          Blank
+          <select value={blankMode} onChange={(e) => setBlankMode(e.target.value as EditorBlankMode)}>
+            <option value="none">{lang === 'kr' ? '없음' : 'None'}</option>
+            <option value="row">{lang === 'kr' ? '행별 Blank 열' : 'Per-row col'}</option>
+            <option value="mean">{lang === 'kr' ? 'Blank 평균' : 'Mean of blanks'}</option>
+          </select>
+        </label>
+      </div>
+
       <table ref={tableRef} className="grid">
         <thead>
           <tr>
@@ -127,6 +192,9 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
                   title={column ? 'Group name' : 'Data set name'} />
               </th>
             ))}
+            {showBlankCol && dataMode === 'raw' && (
+              <th className="blank-hd setstart" rowSpan={showSub ? 2 : 1}>blank</th>
+            )}
           </tr>
           {showSub && <tr className="subhead">
             {p.groups.map((_, g) =>
@@ -142,6 +210,17 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
               <td className="rownum">{r + 1}</td>
               {!column && cellInput(r, 0, true)}
               {p.groups.map((_, g) => labels.map((_, s) => cellInput(r, colIndex(p, g, s), false)))}
+              {showBlankCol && dataMode === 'raw' && (
+                <td className="blank-cell setstart">
+                  <input
+                    data-nav={`${r}:${width}`}
+                    value={p.blanks?.[r] ?? ''}
+                    placeholder="blank"
+                    onChange={(e) => setBlankCell(r, e.target.value)}
+                    onKeyDown={(e) => handleGridKeyNav(e, tableRef.current, r, width)}
+                  />
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

@@ -49,6 +49,7 @@ export function ImportWizardModal(props: Props) {
 
   const [rect, setRect] = useState<CellRect>(() => defaultRectFor(firstValidSheetIdx))
   const [blank, setBlank] = useState<BlankSelection>(() => defaultBlankFor(firstValidSheetIdx))
+  const [transpose, setTranspose] = useState(false)
   const [dragging, setDragging] = useState(false)
   const anchorRef = useRef<{ r: number; c: number } | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -96,10 +97,12 @@ export function ImportWizardModal(props: Props) {
 
   const blankInsideCols = blank.kind === 'col' && blank.index >= normRect.c1 && blank.index <= normRect.c2 ? 1 : 0
   const blankInsideRows = blank.kind === 'row' && blank.index >= normRect.r1 && blank.index <= normRect.r2 ? 1 : 0
-  const effDataRows = Math.max(1, selRows - blankInsideRows)
-  const effDataCols = Math.max(1, selCols - blankInsideCols)
+  const rawDataRows = Math.max(1, selRows - blankInsideRows)
+  const rawDataCols = Math.max(1, selCols - blankInsideCols)
+  const effDataRows = transpose ? rawDataCols : rawDataRows
+  const effDataCols = transpose ? rawDataRows : rawDataCols
 
-  // Keep Editor groups synced with effective data width
+  // Keep Editor groups synced with effective data width (respecting transpose)
   useEffect(() => {
     if (mode !== 'editor') return
     const yCols = Math.max(1, effDataCols - (tableType !== 'column' && firstColIsX ? 1 : 0))
@@ -164,6 +167,7 @@ export function ImportWizardModal(props: Props) {
         sheetIndex: previewIdx,
         rect: normRect,
         blank,
+        transpose,
         tableType,
         format,
         groups: Math.max(1, groups),
@@ -176,6 +180,7 @@ export function ImportWizardModal(props: Props) {
         sheetIndices: selectedSheets,
         rect: normRect,
         blank,
+        transpose,
         useAboveRowAsColDoses,
         useLeftColAsRowDoses,
         targetPlateIndex: props.targetPlateIndex,
@@ -203,7 +208,8 @@ export function ImportWizardModal(props: Props) {
             <span className="import-file-pill">{workbook.fileName}</span>
             <span className="import-range-pill">
               Range: <b>{formatRect(normRect)}</b> ({effDataRows}×{effDataCols}
-              {blank.kind !== 'none' ? ` + Blank ${blankSummary}` : ''})
+              {blank.kind !== 'none' ? ` + Blank ${blankSummary}` : ''}
+              {transpose ? ' · Transposed' : ''})
             </span>
           </div>
           <button type="button" className="modal-close" onClick={onCancel} aria-label="Close">×</button>
@@ -362,8 +368,16 @@ export function ImportWizardModal(props: Props) {
             </div>
           )}
 
-          {/* Unified Blank row/column selector for BOTH Editor & Synergy */}
+          {/* Unified Blank row/column selector + Transpose for BOTH Editor & Synergy */}
           <div className="import-opts-row blank-row">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={transpose}
+                onChange={(e) => setTranspose(e.target.checked)}
+              />
+              {lang === 'kr' ? 'Transpose (행↔열 전환)' : 'Transpose (swap rows ↔ cols)'}
+            </label>
             <label>
               Blank
               <select
@@ -510,7 +524,7 @@ export function ImportWizardModal(props: Props) {
             {blank.kind !== 'none' && (
               <span>
                 <i className="leg-box leg-blank" /> Blank ({blankSummary}
-                {mode === 'editor' ? (lang === 'kr' ? ' — Y값에서 자동 차감' : ' — auto-subtracted from Y') : ''})
+                {mode === 'editor' ? (lang === 'kr' ? ' — 우측 끝 Blank 열로 표시' : ' — placed in rightmost Blank col') : ''})
               </span>
             )}
             {mode === 'editor' && firstRowIsHeader && (

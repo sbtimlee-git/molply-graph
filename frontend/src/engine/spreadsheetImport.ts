@@ -409,12 +409,19 @@ export interface EditorImportConfig {
   sheetIndex: number
   rect: CellRect
   blank: BlankSelection
+  transpose?: boolean
   tableType: TableType
   format: TableFormat
   groups: number
   replicates: number
   firstRowIsHeader: boolean
   firstColIsX: boolean
+}
+
+function transpose2D(mat: string[][]): string[][] {
+  const R = mat.length
+  const C = mat.reduce((m, r) => Math.max(m, r.length), 0)
+  return Array.from({ length: C }, (_, c) => Array.from({ length: R }, (_, r) => mat[r]?.[c] ?? ''))
 }
 
 export function buildEditorProjectFromSelection(
@@ -439,24 +446,30 @@ export function buildEditorProjectFromSelection(
     colIndices.push(c)
   }
 
-  const headerRowIdx = cfg.firstRowIsHeader && rowIndices.length > 1 ? rowIndices[0] : null
-  const dataRowIndices = headerRowIdx !== null ? rowIndices.slice(1) : rowIndices
-
-  // Precompute blank fallback mean if blank col/row is selected
-  let blankFallback = 0
+  let mat: string[][] = rowIndices.map((r) => colIndices.map((c) => sheet.grid[r]?.[c] ?? ''))
+  let rawBlanks: string[] = []
+  let blankMatchesRows = false
   if (cfg.blank.kind === 'col') {
     const bCol = cfg.blank.index
-    const vals = dataRowIndices.map((r) => sheet.grid[r]?.[bCol]).filter(isNumericCell).map(Number)
-    blankFallback = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0
+    rawBlanks = rowIndices.map((r) => sheet.grid[r]?.[bCol] ?? '')
+    blankMatchesRows = !cfg.transpose
   } else if (cfg.blank.kind === 'row') {
     const bRow = cfg.blank.index
-    const vals = colIndices.map((c) => sheet.grid[bRow]?.[c]).filter(isNumericCell).map(Number)
-    blankFallback = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0
+    rawBlanks = colIndices.map((c) => sheet.grid[bRow]?.[c] ?? '')
+    blankMatchesRows = !!cfg.transpose
   }
+
+  if (cfg.transpose) {
+    mat = transpose2D(mat)
+  }
+
+  const headerRow = cfg.firstRowIsHeader && mat.length > 1 ? mat[0] : null
+  const dataRows = headerRow ? mat.slice(1) : mat
+  const dataBlanks = headerRow && blankMatchesRows ? rawBlanks.slice(1) : rawBlanks
 
   const k = cfg.format === 'replicates' ? Math.max(1, cfg.replicates) : 3
   const nGroups = Math.max(1, cfg.groups)
-  const nRows = Math.max(1, dataRowIndices.length)
+  const nRows = Math.max(1, dataRows.length)
 
   const proj = blankProject({
     tableType: cfg.tableType,
@@ -467,17 +480,13 @@ export function buildEditorProjectFromSelection(
   })
 
   const xOffset = cfg.firstColIsX ? 1 : 0
-  if (headerRowIdx !== null) {
-    if (cfg.firstColIsX && colIndices[0] !== undefined) {
-      const xl = (sheet.grid[headerRowIdx]?.[colIndices[0]] ?? '').trim()
-      if (xl) proj.xLabel = xl
-    }
+  if (headerRow) {
+    if (cfg.firstColIsX && headerRow[0]) proj.xLabel = headerRow[0]
     for (let g = 0; g < nGroups; g++) {
-      const colI = colIndices[xOffset + g * k]
-      const lbl = colI !== undefined ? (sheet.grid[headerRowIdx]?.[colI] ?? '').trim() : ''
+      const lbl = (headerRow[xOffset + g * k] ?? '').trim()
       proj.groups[g] = lbl || defaultGroupName(g)
     }
-  } else if (r1 > 0) {
+  } else if (!cfg.transpose && r1 > 0) {
     const above = sheet.grid[r1 - 1] ?? []
     for (let g = 0; g < nGroups; g++) {
       const colI = colIndices[xOffset + g * k]
@@ -486,38 +495,35 @@ export function buildEditorProjectFromSelection(
     }
   }
 
-  const subtractBlank = (rawVal: string, rIdx: number, cIdx: number): string => {
-    if (cfg.blank.kind === 'none' || !isNumericCell(rawVal)) return rawVal
-    let b = blankFallback
-    if (cfg.blank.kind === 'col') {
-      const bs = sheet.grid[rIdx]?.[cfg.blank.index]
-      if (isNumericCell(bs)) b = Number(bs)
-    } else if (cfg.blank.kind === 'row') {
-      const bs = sheet.grid[cfg.blank.index]?.[cIdx]
-      if (isNumericCell(bs)) b = Number(bs)
-    }
-    const diff = Number(rawVal) - b
-    return Number.isFinite(diff) ? Number(diff.toPrecision(6)).toString() : rawVal
-  }
-
   const width = 1 + nGroups * k
-  proj.rows = dataRowIndices.map((rIdx, ri) => {
+  proj.rows = dataRows.map((srcRow, ri) => {
     const out = Array<string>(width).fill('')
-    if (cfg.firstColIsX && colIndices[0] !== undefined) {
-      out[0] = sheet.grid[rIdx]?.[colIndices[0]] ?? ''
+    if (cfg.firstColIsX) {
+      out[0] = srcRow[0] ?? ''
     } else if (cfg.tableType === 'xy') {
       out[0] = String(ri + 1)
     } else if (cfg.tableType === 'grouped') {
       out[0] = `Row ${ri + 1}`
     }
     for (let ci = 0; ci < nGroups * k; ci++) {
-      const cIdx = colIndices[xOffset + ci]
-      if (cIdx === undefined) continue
-      const rawVal = sheet.grid[rIdx]?.[cIdx] ?? ''
-      out[1 + ci] = subtractBlank(rawVal, rIdx, cIdx)
+      out[1 + ci] = srcRow[xOffset + ci] ?? ''
     }
     return out
   })
+
+  // Store blanks non-destructively in proj.blanks so user can inspect Raw+Blank, Blank Sub., and %
+  if (cfg.blank.kind !== 'none') {
+    const nonEmptyB = dataBlanks.filter((v) => v.trim() !== '')
+    proj.blanks = Array.from({ length: nRows }, (_, r) =>
+      blankMatchesRows ? (dataBlanks[r] ?? '') : (nonEmptyB[r] ?? nonEmptyB[0] ?? ''),
+    )
+    proj.blankMode = blankMatchesRows ? 'row' : 'mean'
+    proj.editorDataMode = 'raw'
+  } else {
+    proj.blanks = undefined
+    proj.blankMode = 'none'
+    proj.editorDataMode = 'raw'
+  }
 
   proj.title = `${wb.fileName.replace(/\.[^.]+$/, '')} — ${sheet.note || sheet.name}`
   return proj
@@ -527,6 +533,7 @@ export interface SynergyImportConfig {
   sheetIndices: number[]
   rect: CellRect
   blank: BlankSelection
+  transpose?: boolean
   useAboveRowAsColDoses: boolean
   useLeftColAsRowDoses: boolean
   /** When pasting into a single active plate (e.g. Rep 2), update only that plate instead of replacing all plates. */
@@ -557,47 +564,75 @@ export function buildSynergyStateFromSelection(
     colIndices.push(c)
   }
 
-  const dataRows = Math.max(2, Math.min(24, rowIndices.length))
-  const clampedCols = Math.max(2, Math.min(24, colIndices.length))
-  const useRows = rowIndices.slice(0, dataRows)
-  const useCols = colIndices.slice(0, clampedCols)
+  const origRows = Math.max(2, Math.min(24, rowIndices.length))
+  const origCols = Math.max(2, Math.min(24, colIndices.length))
+  const useRows = rowIndices.slice(0, origRows)
+  const useCols = colIndices.slice(0, origCols)
+
+  const dataRows = cfg.transpose ? origCols : origRows
+  const clampedCols = cfg.transpose ? origRows : origCols
 
   const refSheet = chosen[0]
-  const colDoses = Array.from({ length: clampedCols }, (_, c) => {
+  const origColDoses = Array.from({ length: origCols }, (_, c) => {
     const cIdx = useCols[c]
     if (cfg.useAboveRowAsColDoses && r1 > 0 && cIdx !== undefined) {
       return refSheet.grid[r1 - 1]?.[cIdx] ?? ''
     }
-    return cur.colDoses.length === clampedCols ? (cur.colDoses[c] ?? '') : ''
+    return ''
   })
-  const rowDoses = Array.from({ length: dataRows }, (_, r) => {
+  const origRowDoses = Array.from({ length: origRows }, (_, r) => {
     const rIdx = useRows[r]
     if (cfg.useLeftColAsRowDoses && c1 > 0 && rIdx !== undefined) {
       return refSheet.grid[rIdx]?.[c1 - 1] ?? ''
     }
-    return cur.rowDoses.length === dataRows ? (cur.rowDoses[r] ?? '') : ''
+    return ''
   })
 
+  const rawColDoses = cfg.transpose ? origRowDoses : origColDoses
+  const rawRowDoses = cfg.transpose ? origColDoses : origRowDoses
+  const colDoses = rawColDoses.some((v) => v.trim() !== '')
+    ? rawColDoses
+    : Array.from({ length: clampedCols }, (_, c) => (cur.colDoses.length === clampedCols ? (cur.colDoses[c] ?? '') : ''))
+  const rowDoses = rawRowDoses.some((v) => v.trim() !== '')
+    ? rawRowDoses
+    : Array.from({ length: dataRows }, (_, r) => (cur.rowDoses.length === dataRows ? (cur.rowDoses[r] ?? '') : ''))
+
+  // Determine effective blank orientation after optional transpose
+  const effBlankKind: BlankSelection['kind'] =
+    cfg.blank.kind === 'none' ? 'none'
+      : cfg.transpose
+        ? (cfg.blank.kind === 'col' ? 'row' : 'col')
+        : cfg.blank.kind
+
   const buildPlate = (sh: WorkbookSheet, fallbackName?: string): SynergyPlate => {
-    const raw = Array.from({ length: dataRows }, (_, r) => {
+    let raw = Array.from({ length: origRows }, (_, r) => {
       const rIdx = useRows[r]
-      return Array.from({ length: clampedCols }, (_, c) => {
+      return Array.from({ length: origCols }, (_, c) => {
         const cIdx = useCols[c]
         return rIdx !== undefined && cIdx !== undefined ? (sh.grid[rIdx]?.[cIdx] ?? '') : ''
       })
     })
+    if (cfg.transpose) raw = transpose2D(raw)
+
     let blanks: string[]
     if (cfg.blank.kind === 'col') {
       const bCol = cfg.blank.index
-      blanks = Array.from({ length: dataRows }, (_, r) => {
-        const rIdx = useRows[r]
-        return rIdx !== undefined ? (sh.grid[rIdx]?.[bCol] ?? '') : ''
-      })
+      const vals = useRows.map((rIdx) => sh.grid[rIdx]?.[bCol] ?? '')
+      if (effBlankKind === 'col') {
+        blanks = Array.from({ length: dataRows }, (_, r) => vals[r] ?? '')
+      } else {
+        const nonEmpty = vals.filter((v) => v.trim() !== '')
+        blanks = Array.from({ length: dataRows }, (_, r) => nonEmpty[r] ?? nonEmpty[0] ?? '')
+      }
     } else if (cfg.blank.kind === 'row') {
       const bRow = cfg.blank.index
-      // Store blank row values (used with blankMode = 'mean')
-      const bVals = useCols.map((cIdx) => sh.grid[bRow]?.[cIdx] ?? '').filter((v) => v.trim() !== '')
-      blanks = Array.from({ length: dataRows }, (_, r) => bVals[r] ?? bVals[0] ?? '')
+      const vals = useCols.map((cIdx) => sh.grid[bRow]?.[cIdx] ?? '')
+      if (effBlankKind === 'col') {
+        blanks = Array.from({ length: dataRows }, (_, r) => vals[r] ?? '')
+      } else {
+        const nonEmpty = vals.filter((v) => v.trim() !== '')
+        blanks = Array.from({ length: dataRows }, (_, r) => nonEmpty[r] ?? nonEmpty[0] ?? '')
+      }
     } else {
       blanks = Array<string>(dataRows).fill('')
     }
@@ -609,8 +644,8 @@ export function buildSynergyStateFromSelection(
   }
 
   const nextBlankMode =
-    cfg.blank.kind === 'col' ? 'row'
-      : cfg.blank.kind === 'row' ? 'mean'
+    effBlankKind === 'col' ? 'row'
+      : effBlankKind === 'row' ? 'mean'
         : (cur.blankMode === 'row' || cur.blankMode === 'mean' ? 'none' : cur.blankMode)
 
   // If pasting into a specific active plate (e.g. user clicked "+ Rep" and pasted into Rep 2), keep other plates!

@@ -1033,7 +1033,7 @@ export function renderSliceToSvg(
 
   // Labels & legend
   g.push(`<text x="${mL + pW / 2}" y="${H - 12}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(slice.varyingDrug)} Concentration${slice.varyingUnit ? ` (${esc(slice.varyingUnit)})` : ''}</text>`)
-  g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${slice.normalizeToZero ? 'Relative Cell Viability (%)' : 'Cell Viability (%)'}</text>`)
+  g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${slice.normalizeToZero ? 'Relative (%)' : '%'}</text>`)
   g.push(`<text x="${mL + pW / 2}" y="22" text-anchor="middle" font-size="14" font-weight="700">${esc(title)}</text>`)
 
   const lx = mL + pW - 190, ly = mT + 14
