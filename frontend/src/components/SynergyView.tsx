@@ -3,9 +3,9 @@ import Plotly from 'plotly.js-dist-min'
 import type { ExportFormat } from '../api'
 import { copyPngBlobToClipboard, copySvgToClipboard, exportSvgAs } from '../engine/export'
 import {
-  blankSynergyState, computeSliceDoseResponse, computeSynergy, findBestSlice, importSynergyFile,
-  parsePastedSynergyBlock, renderSliceToSvg, renderSynergyToSvg, renderViabilityToSvg,
-  sampleSynergyState, sampleSynergyTriplicateState, upsampleBicubic,
+  blankSynergyState, computeSliceDoseResponse, computeSynergy, findBestPositiveSynergySlice,
+  findBestSlice, importSynergyFile, parsePastedSynergyBlock, renderSliceToSvg,
+  renderSynergyToSvg, renderViabilityToSvg, sampleSynergyTriplicateState, upsampleBicubic,
   type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate,
   type SynergyState, type SynergySvgLayoutOverride,
 } from '../engine/synergy'
@@ -18,18 +18,34 @@ import { useI18n } from '../i18n'
 import type { ViewExportActions } from '../viewActions'
 
 const BASE_3D_EYE = { x: 1.55, y: 1.55, z: 1.05 }
-const BASE_3D_DIST = Math.hypot(BASE_3D_EYE.x, BASE_3D_EYE.y, BASE_3D_EYE.z)
 
-function compute3dChrome(scaleZ: number, camZoom: number) {
-  const zClamped = Math.max(0.35, Math.min(2.2, camZoom))
-  const cbLen = Math.max(0.18, Math.min(0.75, 0.36 * (scaleZ / 0.7) * Math.pow(zClamped, 0.75)))
-  // Snug right beside the right corner of the 3D surface box with zero overlap
-  const cbX = Math.max(0.62, Math.min(0.88, 0.56 + 0.19 * Math.min(zClamped, 1.35)))
-  const cbY = 0.48
-  const titleX = 0.45
-  const titleY = Math.max(0.68, Math.min(0.96, 0.57 + 0.27 * Math.min(zClamped, 1.35)))
-  return { cbLen, cbX, cbY, titleX, titleY }
-}
+const DEFAULT_3D = {
+  titleX: 0.45,
+  titleY: 0.90,
+  titleFontSize: 15,
+  cbX: 0.75,
+  cbY: 0.48,
+  cbLen: 0.44,
+  cbThickness: 14,
+  cbFontSize: 11,
+} as const
+
+const DEFAULT_2D = {
+  titleX: 0.5,
+  titleY: 0.96,
+  titleFontSize: 15,
+  cbX: 1.01,
+  cbY: 0.5,
+  cbLen: 0.92,
+  cbThickness: 14,
+  cbFontSize: 11,
+} as const
+
+const DEFAULT_SLICE_TITLE = {
+  titleX: 0.5,
+  titleY: 0.96,
+  titleFontSize: 14.5,
+} as const
 
 interface BoxRect {
   left: number
@@ -40,8 +56,11 @@ interface BoxRect {
 
 interface CustomPlotLayout {
   titlePos?: { x: number; y: number }
+  titleFontSize?: number
   cbPos?: { x: number; y: number }
   cbLen?: number
+  cbThickness?: number
+  cbFontSize?: number
 }
 
 interface Props {
@@ -88,24 +107,28 @@ export function SynergyView({
   const [zMinStr, setZMinStr] = useState('')
   const [zMaxStr, setZMaxStr] = useState('')
   const camera3dRef = useRef<Record<string, unknown> | null>(null)
-  const camZoomRef = useRef<number>(1)
 
-  // Interactive selectable & draggable Title and Colorbar per plot mode
+  // Interactive selectable, draggable & resizable Title and Colorbar per plot mode (manual only, never auto-adjusted on zoom)
   const [customLayouts, setCustomLayouts] = useState<Partial<Record<PlotMode, CustomPlotLayout>>>({})
   const customLayoutsRef = useRef(customLayouts)
   customLayoutsRef.current = customLayouts
+  const [layoutResetTick, setLayoutResetTick] = useState(0)
   const [selectedEl, setSelectedEl] = useState<'title' | 'colorbar' | null>(null)
   const [handleBoxes, setHandleBoxes] = useState<{ title: BoxRect | null; colorbar: BoxRect | null }>({
     title: null,
     colorbar: null,
   })
   const curCustom = customLayouts[plotMode] ?? {}
-  const hasCustomLayout = !!(curCustom.titlePos || curCustom.cbPos || curCustom.cbLen !== undefined)
+  const hasCustomLayout = !!(
+    curCustom.titlePos || curCustom.titleFontSize !== undefined ||
+    curCustom.cbPos || curCustom.cbLen !== undefined ||
+    curCustom.cbThickness !== undefined || curCustom.cbFontSize !== undefined
+  )
 
-  // Slice Dose-Response comparison controls (auto-detects max IC50 shift; user can override anytime)
+  // Slice Dose-Response comparison controls: defaults to best positive synergy slice; max IC50 shift via button
   const [sliceAxis, setSliceAxis] = useState<'col' | 'row'>('col')
   const [sliceIdx, setSliceIdx] = useState(1)
-  const [manualSlice, setManualSlice] = useState(false)
+  const [sliceAutoMode, setSliceAutoMode] = useState<'pos_synergy' | 'max_shift' | 'manual'>('pos_synergy')
   const [sliceNorm, setSliceNorm] = useState(true)
   const [sliceErr, setSliceErr] = useState<'sd' | 'sem'>('sd')
 
@@ -124,7 +147,7 @@ export function SynergyView({
   }, [state.plates.length])
 
   useEffect(() => {
-    setManualSlice(false)
+    setSliceAutoMode('pos_synergy')
   }, [state.plates, state.rowDoses, state.colDoses, state.inputMode, state.blankMode, aggMode])
 
   useEffect(() => {
@@ -187,18 +210,27 @@ export function SynergyView({
     [state.plates],
   )
 
-  const bestSlice = useMemo(
+  const bestPosSlice = useMemo(
+    () => (hasData && plotMode === 'slice' ? findBestPositiveSynergySlice(result) : null),
+    [hasData, plotMode, result],
+  )
+  const bestShiftSlice = useMemo(
     () => (hasData && plotMode === 'slice' ? findBestSlice(effectiveState, result, sliceNorm) : null),
     [hasData, plotMode, effectiveState, result, sliceNorm],
   )
 
-  const effectiveAxis = !manualSlice && bestSlice ? bestSlice.axis : sliceAxis
+  const autoTarget = sliceAutoMode === 'pos_synergy'
+    ? bestPosSlice
+    : sliceAutoMode === 'max_shift'
+      ? bestShiftSlice
+      : null
+  const effectiveAxis = autoTarget ? autoTarget.axis : sliceAxis
   const fixedDoses = effectiveAxis === 'col' ? result.colDoses : result.rowDoses
   const fixedLabels = effectiveAxis === 'col' ? state.colDoses : state.rowDoses
   const nonZeroFixed = fixedDoses
     .map((d, i) => ({ d, i, label: fixedLabels[i] || String(d) }))
     .filter((o) => o.d > 0)
-  const targetIdx = !manualSlice && bestSlice ? bestSlice.fixedIdx : sliceIdx
+  const targetIdx = autoTarget ? autoTarget.fixedIdx : sliceIdx
   const safeSliceIdx = nonZeroFixed.some((o) => o.i === targetIdx)
     ? targetIdx
     : (nonZeroFixed[Math.min(3, Math.max(0, nonZeroFixed.length - 1))]?.i ?? 1)
@@ -207,6 +239,25 @@ export function SynergyView({
     () => (hasData && plotMode === 'slice' ? computeSliceDoseResponse(effectiveState, result, effectiveAxis, safeSliceIdx, sliceNorm) : null),
     [hasData, effectiveState, result, plotMode, effectiveAxis, safeSliceIdx, sliceNorm],
   )
+
+  const currentSlicePeakSyn = useMemo(() => {
+    if (!hasData || plotMode !== 'slice') return null
+    const vals: number[] = []
+    if (effectiveAxis === 'col') {
+      for (let r = 0; r < result.rowDoses.length; r++) {
+        if (!(result.rowDoses[r] > 0)) continue
+        const v = result.synergy[r]?.[safeSliceIdx]
+        if (v !== null && v !== undefined && Number.isFinite(v)) vals.push(v)
+      }
+    } else {
+      for (let c = 0; c < result.colDoses.length; c++) {
+        if (!(result.colDoses[c] > 0)) continue
+        const v = result.synergy[safeSliceIdx]?.[c]
+        if (v !== null && v !== undefined && Number.isFinite(v)) vals.push(v)
+      }
+    }
+    return vals.length ? Math.max(...vals) : null
+  }, [hasData, plotMode, effectiveAxis, safeSliceIdx, result])
 
   const sliceTitle = sliceData
     ? `${sliceData.normalizeToZero ? 'Normalized ' : ''}${sliceData.varyingDrug} Dose–Response (${sliceData.fixedDrug} 0 vs ${sliceData.fixedLabel}${sliceData.fixedUnit ? ` ${sliceData.fixedUnit}` : ''})`
@@ -248,30 +299,38 @@ export function SynergyView({
     return () => ro.disconnect()
   }, [measureHandles])
 
-  /** Read the current effective (x, y, len) of Title or Colorbar for starting a drag/nudge. */
+  /** Read the current effective layout values of Title and Colorbar (using static defaults). */
   const getCurrentElementCoords = useCallback(() => {
     const c = customLayoutsRef.current[plotMode] ?? {}
     if (plotMode === 'surface3d') {
-      const ch = compute3dChrome(scaleZ, camZoomRef.current)
       return {
-        titlePos: c.titlePos ?? { x: ch.titleX, y: ch.titleY },
-        cbPos: c.cbPos ?? { x: ch.cbX, y: ch.cbY },
-        cbLen: c.cbLen ?? ch.cbLen,
+        titlePos: c.titlePos ?? { x: DEFAULT_3D.titleX, y: DEFAULT_3D.titleY },
+        titleFontSize: c.titleFontSize ?? DEFAULT_3D.titleFontSize,
+        cbPos: c.cbPos ?? { x: DEFAULT_3D.cbX, y: DEFAULT_3D.cbY },
+        cbLen: c.cbLen ?? DEFAULT_3D.cbLen,
+        cbThickness: c.cbThickness ?? DEFAULT_3D.cbThickness,
+        cbFontSize: c.cbFontSize ?? DEFAULT_3D.cbFontSize,
       }
     }
     if (plotMode === 'slice') {
       return {
-        titlePos: c.titlePos ?? { x: 0.5, y: 0.96 },
-        cbPos: { x: 1.01, y: 0.5 },
-        cbLen: 0.9,
+        titlePos: c.titlePos ?? { x: DEFAULT_SLICE_TITLE.titleX, y: DEFAULT_SLICE_TITLE.titleY },
+        titleFontSize: c.titleFontSize ?? DEFAULT_SLICE_TITLE.titleFontSize,
+        cbPos: { x: DEFAULT_2D.cbX, y: DEFAULT_2D.cbY },
+        cbLen: DEFAULT_2D.cbLen,
+        cbThickness: DEFAULT_2D.cbThickness,
+        cbFontSize: DEFAULT_2D.cbFontSize,
       }
     }
     return {
-      titlePos: c.titlePos ?? { x: 0.5, y: 0.96 },
-      cbPos: c.cbPos ?? { x: 1.01, y: 0.5 },
-      cbLen: c.cbLen ?? 0.92,
+      titlePos: c.titlePos ?? { x: DEFAULT_2D.titleX, y: DEFAULT_2D.titleY },
+      titleFontSize: c.titleFontSize ?? DEFAULT_2D.titleFontSize,
+      cbPos: c.cbPos ?? { x: DEFAULT_2D.cbX, y: DEFAULT_2D.cbY },
+      cbLen: c.cbLen ?? DEFAULT_2D.cbLen,
+      cbThickness: c.cbThickness ?? DEFAULT_2D.cbThickness,
+      cbFontSize: c.cbFontSize ?? DEFAULT_2D.cbFontSize,
     }
-  }, [plotMode, scaleZ])
+  }, [plotMode])
 
   const getPlotSizeInfo = () => {
     const el = plotRef.current as (HTMLDivElement & {
@@ -299,6 +358,7 @@ export function SynergyView({
     const startPos = kind === 'title' ? init.titlePos : init.cbPos
     const { fullW, fullH, paperW, paperH } = getPlotSizeInfo()
     let latestPos = startPos
+    let moved = false
     let rafId = 0
 
     const applyPos = (nx: number, ny: number) => {
@@ -312,6 +372,8 @@ export function SynergyView({
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startClientX
       const dy = ev.clientY - startClientY
+      if (!moved && Math.hypot(dx, dy) < 2) return
+      moved = true
       const nx = kind === 'title'
         ? clamp(startPos.x + dx / fullW, 0.04, 0.96)
         : clamp(startPos.x + dx / paperW, -0.05, 1.15)
@@ -331,6 +393,7 @@ export function SynergyView({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       if (rafId) cancelAnimationFrame(rafId)
+      if (!moved) return
       applyPos(latestPos.x, latestPos.y)
       setCustomLayouts((prev) => ({
         ...prev,
@@ -356,6 +419,7 @@ export function SynergyView({
     const startLen = init.cbLen
     const { paperH } = getPlotSizeInfo()
     let latestLen = startLen
+    let moved = false
     let rafId = 0
 
     const applyLen = (len: number) => {
@@ -364,6 +428,8 @@ export function SynergyView({
 
     const onMove = (ev: PointerEvent) => {
       const dy = ev.clientY - startClientY
+      if (!moved && Math.abs(dy) < 2) return
+      moved = true
       const delta = (edge === 'bottom' ? dy : -dy) * 2 / paperH
       latestLen = Number(clamp(startLen + delta, 0.15, 0.96).toFixed(4))
       if (!rafId) {
@@ -378,6 +444,7 @@ export function SynergyView({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       if (rafId) cancelAnimationFrame(rafId)
+      if (!moved) return
       applyLen(latestLen)
       setCustomLayouts((prev) => ({
         ...prev,
@@ -387,6 +454,70 @@ export function SynergyView({
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+  }
+
+  // Live inspector edit actions (direct Plotly relayout/restyle — zero 3D WebGL scene rebuild!)
+  const updateTitleFontSize = (nextSize: number) => {
+    const fs = Math.round(clamp(nextSize, 9, 32))
+    setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), titleFontSize: fs } }))
+    if (plotRef.current) {
+      void Plotly.relayout(plotRef.current, { 'title.font.size': fs } as Record<string, unknown>).then(() => requestAnimationFrame(measureHandles))
+    }
+  }
+
+  const centerTitleX = () => {
+    const cur = getCurrentElementCoords()
+    const defX = plotMode === 'surface3d' ? DEFAULT_3D.titleX : DEFAULT_2D.titleX
+    const nextPos = { x: defX, y: cur.titlePos.y }
+    setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), titlePos: nextPos } }))
+    if (plotRef.current) {
+      void Plotly.relayout(plotRef.current, { 'title.x': nextPos.x } as Record<string, unknown>).then(() => requestAnimationFrame(measureHandles))
+    }
+  }
+
+  const updateCbLen = (nextLen: number) => {
+    const len = Number(clamp(nextLen, 0.15, 0.96).toFixed(2))
+    setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), cbLen: len } }))
+    if (plotRef.current) {
+      void Plotly.restyle(plotRef.current, { 'colorbar.len': len } as Record<string, unknown>, [0]).then(() => requestAnimationFrame(measureHandles))
+    }
+  }
+
+  const updateCbThickness = (nextThick: number) => {
+    const th = Math.round(clamp(nextThick, 8, 30))
+    setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), cbThickness: th } }))
+    if (plotRef.current) {
+      void Plotly.restyle(plotRef.current, { 'colorbar.thickness': th } as Record<string, unknown>, [0]).then(() => requestAnimationFrame(measureHandles))
+    }
+  }
+
+  const updateCbFontSize = (nextSize: number) => {
+    const fs = Math.round(clamp(nextSize, 8, 22))
+    setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), cbFontSize: fs } }))
+    if (plotRef.current) {
+      void Plotly.restyle(plotRef.current, {
+        'colorbar.tickfont.size': fs,
+        'colorbar.title.font.size': fs + 1,
+      } as Record<string, unknown>, [0]).then(() => requestAnimationFrame(measureHandles))
+    }
+  }
+
+  const resetSelectedElement = () => {
+    if (!selectedEl) return
+    setCustomLayouts((prev) => {
+      const cur = { ...(prev[plotMode] ?? {}) }
+      if (selectedEl === 'title') {
+        delete cur.titlePos
+        delete cur.titleFontSize
+      } else {
+        delete cur.cbPos
+        delete cur.cbLen
+        delete cur.cbThickness
+        delete cur.cbFontSize
+      }
+      return { ...prev, [plotMode]: cur }
+    })
+    setLayoutResetTick((n) => n + 1)
   }
 
   // Keyboard arrow nudge when Title or Colorbar is selected
@@ -431,12 +562,15 @@ export function SynergyView({
       return next
     })
     setSelectedEl(null)
+    setLayoutResetTick((n) => n + 1)
   }
 
   // Render Plotly 2D Heatmap, Smooth 3D Surface, % Heatmap, or Slice Dose-Response Curve
   useEffect(() => {
     const el = plotRef.current
     if (!el) return
+    const gdClean = el as unknown as { removeAllListeners?: (ev: string) => void }
+    gdClean.removeAllListeners?.('plotly_relayout')
     if (!hasData) {
       Plotly.purge(el)
       setHandleBoxes({ title: null, colorbar: null })
@@ -449,7 +583,7 @@ export function SynergyView({
     const synColorscale: [number, string][] = [
       [0, '#08306b'], [0.25, '#4292c6'], [0.5, '#f7f7f7'], [0.75, '#ef6548'], [1, '#67001f'],
     ]
-    const custom = customLayouts[plotMode] ?? {}
+    const custom = customLayoutsRef.current[plotMode] ?? {}
 
     if (plotMode === 'slice' && sliceData) {
       const makeErr = (ser: typeof sliceData.ctrl) => {
@@ -489,10 +623,10 @@ export function SynergyView({
       void Plotly.react(el, traces, {
         title: {
           text: sliceTitle,
-          font: { size: 14.5, color: '#0f172a' },
+          font: { size: custom.titleFontSize ?? DEFAULT_SLICE_TITLE.titleFontSize, color: '#0f172a' },
           xref: 'container', yref: 'container',
-          x: custom.titlePos?.x ?? 0.5, xanchor: 'center',
-          y: custom.titlePos?.y ?? 0.96, yanchor: 'top',
+          x: custom.titlePos?.x ?? DEFAULT_SLICE_TITLE.titleX, xanchor: 'center',
+          y: custom.titlePos?.y ?? DEFAULT_SLICE_TITLE.titleY, yanchor: 'top',
         },
         xaxis: {
           title: { text: `${sliceData.varyingDrug} Concentration${sliceData.varyingUnit ? ` (${sliceData.varyingUnit})` : ''}` },
@@ -523,18 +657,20 @@ export function SynergyView({
           font: { size: multiRep ? 10.5 : 11, color: v > 55 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
         })
       }))
+      const cbFs = custom.cbFontSize ?? DEFAULT_2D.cbFontSize
       void Plotly.react(el, [{
         type: 'heatmap', z, x: xIdx, y: yIdx,
         colorscale: 'YlGnBu', zmin: 0, zmax: 100, reversescale: true,
         colorbar: {
-          title: { text: '%' },
-          thickness: 14,
-          len: custom.cbLen ?? 0.92,
+          title: { text: '%', font: { size: cbFs + 1, color: '#0f172a' } },
+          tickfont: { size: cbFs, color: '#0f172a' },
+          thickness: custom.cbThickness ?? DEFAULT_2D.cbThickness,
+          len: custom.cbLen ?? DEFAULT_2D.cbLen,
           lenmode: 'fraction',
-          x: custom.cbPos?.x ?? 1.01,
+          x: custom.cbPos?.x ?? DEFAULT_2D.cbX,
           xanchor: 'left',
           xpad: 4,
-          y: custom.cbPos?.y ?? 0.5,
+          y: custom.cbPos?.y ?? DEFAULT_2D.cbY,
           yanchor: 'middle',
         },
         hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>%: %{z:.1f}%<extra></extra>`,
@@ -542,10 +678,10 @@ export function SynergyView({
       } as unknown as Plotly.Data], {
         title: {
           text: `${state.title || 'Dose–response'} — %${multiRep ? ` (n=${result.nReplicates})` : ''}`,
-          font: { size: 15, color: '#0f172a' },
+          font: { size: custom.titleFontSize ?? DEFAULT_2D.titleFontSize, color: '#0f172a' },
           xref: 'container', yref: 'container',
-          x: custom.titlePos?.x ?? 0.5, xanchor: 'center',
-          y: custom.titlePos?.y ?? 0.96, yanchor: 'top',
+          x: custom.titlePos?.x ?? DEFAULT_2D.titleX, xanchor: 'center',
+          y: custom.titlePos?.y ?? DEFAULT_2D.titleY, yanchor: 'top',
         },
         xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
         yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
@@ -591,8 +727,8 @@ export function SynergyView({
         }),
       )
 
-      const ch = compute3dChrome(scaleZ, camZoomRef.current)
       const activeCam = (camera3dRef.current ?? { eye: BASE_3D_EYE }) as Record<string, unknown>
+      const cbFs = custom.cbFontSize ?? DEFAULT_3D.cbFontSize
 
       void Plotly.react(el, [{
         type: 'surface',
@@ -609,25 +745,25 @@ export function SynergyView({
           z: { show: true, usecolormap: true, highlightcolor: '#475569', project: { z: true } },
         },
         colorbar: {
-          title: { text: 'Synergy (%)', side: 'right', font: { size: 12, color: '#0f172a' } },
-          thickness: 14,
-          len: custom.cbLen ?? ch.cbLen,
+          title: { text: 'Synergy (%)', side: 'right', font: { size: cbFs + 1, color: '#0f172a' } },
+          thickness: custom.cbThickness ?? DEFAULT_3D.cbThickness,
+          len: custom.cbLen ?? DEFAULT_3D.cbLen,
           lenmode: 'fraction',
-          y: custom.cbPos?.y ?? ch.cbY,
+          y: custom.cbPos?.y ?? DEFAULT_3D.cbY,
           yanchor: 'middle',
-          x: custom.cbPos?.x ?? ch.cbX,
+          x: custom.cbPos?.x ?? DEFAULT_3D.cbX,
           xanchor: 'left',
           xpad: 2,
-          tickfont: { size: 11, color: '#0f172a' },
+          tickfont: { size: cbFs, color: '#0f172a' },
         },
       } as unknown as Plotly.Data], {
         title: {
           text: state.title || `${state.drugRow} × ${state.drugCol} (${state.method.toUpperCase()})`,
-          font: { size: 15, color: '#0f172a' },
+          font: { size: custom.titleFontSize ?? DEFAULT_3D.titleFontSize, color: '#0f172a' },
           xref: 'container', yref: 'container',
-          x: custom.titlePos?.x ?? ch.titleX,
+          x: custom.titlePos?.x ?? DEFAULT_3D.titleX,
           xanchor: 'center',
-          y: custom.titlePos?.y ?? ch.titleY,
+          y: custom.titlePos?.y ?? DEFAULT_3D.titleY,
           yanchor: 'top',
         },
         uirevision: 'synergy-3d-cam',
@@ -643,45 +779,17 @@ export function SynergyView({
         },
         margin: { l: 10, r: 8, t: 24, b: 4 },
         paper_bgcolor: '#ffffff',
-      }, { responsive: true, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
+      }, { responsive: true, displaylogo: false, scrollZoom: true }).then(() => requestAnimationFrame(measureHandles))
 
-      // Live-track 3D camera zoom/rotation so auto colorbar height/position and title follow the 3D surface
+      // Passively store 3D camera only — ZERO restyle/relayout/setState during wheel zoom so zooming is smooth & title/colorbar stay fixed
       const gd = el as unknown as {
         on?: (ev: string, fn: (d: Record<string, unknown>) => void) => void
-        removeAllListeners?: (ev: string) => void
         _fullLayout?: { scene?: { _scene?: { getCamera?: () => Record<string, unknown> } } }
       }
-      gd.removeAllListeners?.('plotly_relayout')
-      let adjusting = false
       gd.on?.('plotly_relayout', (evData) => {
-        if (adjusting) return
         const cam = (evData['scene.camera'] as Record<string, unknown> | undefined)
           ?? gd._fullLayout?.scene?._scene?.getCamera?.()
-        if (!cam) return
-        camera3dRef.current = cam
-        const eye = cam.eye as { x?: number; y?: number; z?: number } | undefined
-        if (!eye || eye.x === undefined || eye.y === undefined || eye.z === undefined) return
-        const dist = Math.hypot(eye.x, eye.y, eye.z)
-        if (!(dist > 1e-6)) return
-        const nextZoom = Math.max(0.35, Math.min(2.2, BASE_3D_DIST / dist))
-        if (Math.abs(nextZoom - camZoomRef.current) < 0.03) return
-        camZoomRef.current = nextZoom
-        const nextChrome = compute3dChrome(scaleZ, nextZoom)
-        const c3 = customLayoutsRef.current.surface3d ?? {}
-        const restylePatch: Record<string, unknown> = {}
-        if (c3.cbLen === undefined) restylePatch['colorbar.len'] = nextChrome.cbLen
-        if (!c3.cbPos) restylePatch['colorbar.x'] = nextChrome.cbX
-        const relayoutPatch: Record<string, unknown> = {}
-        if (!c3.titlePos) relayoutPatch['title.y'] = nextChrome.titleY
-
-        const jobs: Promise<unknown>[] = []
-        adjusting = true
-        if (Object.keys(restylePatch).length) jobs.push(Plotly.restyle(el, restylePatch, [0]))
-        if (Object.keys(relayoutPatch).length) jobs.push(Plotly.relayout(el, relayoutPatch))
-        Promise.all(jobs).finally(() => {
-          adjusting = false
-          requestAnimationFrame(measureHandles)
-        })
+        if (cam) camera3dRef.current = cam
       })
       return
     }
@@ -699,18 +807,20 @@ export function SynergyView({
       })
     }))
 
+    const cbFs = custom.cbFontSize ?? DEFAULT_2D.cbFontSize
     void Plotly.react(el, [{
       type: 'heatmap', z, x: xIdx, y: yIdx,
       colorscale: synColorscale, zmin: -absMax, zmax: absMax, zmid: 0,
       colorbar: {
-        title: { text: 'Synergy Score (%)' },
-        thickness: 14,
-        len: custom.cbLen ?? 0.92,
+        title: { text: 'Synergy Score (%)', font: { size: cbFs + 1, color: '#0f172a' } },
+        tickfont: { size: cbFs, color: '#0f172a' },
+        thickness: custom.cbThickness ?? DEFAULT_2D.cbThickness,
+        len: custom.cbLen ?? DEFAULT_2D.cbLen,
         lenmode: 'fraction',
-        x: custom.cbPos?.x ?? 1.01,
+        x: custom.cbPos?.x ?? DEFAULT_2D.cbX,
         xanchor: 'left',
         xpad: 4,
-        y: custom.cbPos?.y ?? 0.5,
+        y: custom.cbPos?.y ?? DEFAULT_2D.cbY,
         yanchor: 'middle',
       },
       hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>Synergy: %{customdata[2]}<extra></extra>`,
@@ -722,10 +832,10 @@ export function SynergyView({
     } as unknown as Plotly.Data], {
       title: {
         text: state.title || `${state.drugRow} × ${state.drugCol}`,
-        font: { size: 15, color: '#0f172a' },
+        font: { size: custom.titleFontSize ?? DEFAULT_2D.titleFontSize, color: '#0f172a' },
         xref: 'container', yref: 'container',
-        x: custom.titlePos?.x ?? 0.5, xanchor: 'center',
-        y: custom.titlePos?.y ?? 0.96, yanchor: 'top',
+        x: custom.titlePos?.x ?? DEFAULT_2D.titleX, xanchor: 'center',
+        y: custom.titlePos?.y ?? DEFAULT_2D.titleY, yanchor: 'top',
       },
       xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
       yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
@@ -733,7 +843,7 @@ export function SynergyView({
       margin: { l: 74, r: 24, t: 48, b: 60 },
       paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
     }, { responsive: true, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
-  }, [hasData, state, result, plotMode, multiRep, smooth3d, scaleX, scaleY, scaleZ, zMinStr, zMaxStr, sliceData, sliceErr, sliceTitle, customLayouts, measureHandles])
+  }, [hasData, state, result, plotMode, multiRep, smooth3d, scaleX, scaleY, scaleZ, zMinStr, zMaxStr, sliceData, sliceErr, sliceTitle, layoutResetTick, measureHandles])
 
   const setField = <K extends keyof SynergyState>(k: K, v: SynergyState[K]) => onChange({ ...state, [k]: v })
 
@@ -874,8 +984,19 @@ export function SynergyView({
 
   const getSvgOverride = (): SynergySvgLayoutOverride | undefined => {
     const c = customLayoutsRef.current[plotMode]
-    if (!c || (!c.titlePos && !c.cbPos && c.cbLen === undefined)) return undefined
-    return { titlePos: c.titlePos ?? null, cbPos: c.cbPos ?? null, cbLen: c.cbLen ?? null }
+    if (!c || (
+      !c.titlePos && c.titleFontSize === undefined &&
+      !c.cbPos && c.cbLen === undefined &&
+      c.cbThickness === undefined && c.cbFontSize === undefined
+    )) return undefined
+    return {
+      titlePos: c.titlePos ?? null,
+      titleFontSize: c.titleFontSize ?? null,
+      cbPos: c.cbPos ?? null,
+      cbLen: c.cbLen ?? null,
+      cbThickness: c.cbThickness ?? null,
+      cbFontSize: c.cbFontSize ?? null,
+    }
   }
 
   const exportPlot = async (format: ExportFormat) => {
@@ -1064,19 +1185,12 @@ export function SynergyView({
             <div className={`run-folder ${examplesOpen ? 'open' : ''}`}>
               <button type="button" className="run-folder-head" onClick={() => setExamplesOpen((o) => !o)}>
                 <span>{examplesOpen ? '▾' : '▸'} {t('examplesSec')}</span>
-                <span className="badge">2</span>
+                <span className="badge">1</span>
               </button>
               {examplesOpen && (
                 <div className="run-folder-body">
-                  <div className="sample-item" onClick={() => onChange(sampleSynergyState())}>
-                    <div className="sample-item-top"><strong>PKC412 × CBS201133</strong></div>
-                    <div className="sample-badges">
-                      <span className="badge">7×7</span>
-                      <span className="badge badge-teal">1 Rep</span>
-                    </div>
-                  </div>
                   <div className="sample-item" onClick={() => onChange(sampleSynergyTriplicateState())}>
-                    <div className="sample-item-top"><strong>PKC412 × CBS201133</strong></div>
+                    <div className="sample-item-top"><strong>Drug A × Drug B</strong></div>
                     <div className="sample-badges">
                       <span className="badge">7×7</span>
                       <span className="badge badge-teal">3 Reps (Mean±SD)</span>
@@ -1501,16 +1615,22 @@ export function SynergyView({
                     type="button"
                     onClick={() => {
                       camera3dRef.current = null
-                      camZoomRef.current = 1
                       resetCurrentElementPositions()
                       setScaleX(1.2); setScaleY(1.2); setScaleZ(0.7); setZMinStr(''); setZMaxStr(''); setSmooth3d(true)
                       if (plotRef.current) {
-                        const ch = compute3dChrome(0.7, 1)
-                        void Plotly.restyle(plotRef.current, { 'colorbar.len': ch.cbLen, 'colorbar.x': ch.cbX, 'colorbar.y': ch.cbY } as Record<string, unknown>, [0])
+                        void Plotly.restyle(plotRef.current, {
+                          'colorbar.len': DEFAULT_3D.cbLen,
+                          'colorbar.thickness': DEFAULT_3D.cbThickness,
+                          'colorbar.x': DEFAULT_3D.cbX,
+                          'colorbar.y': DEFAULT_3D.cbY,
+                          'colorbar.tickfont.size': DEFAULT_3D.cbFontSize,
+                          'colorbar.title.font.size': DEFAULT_3D.cbFontSize + 1,
+                        } as Record<string, unknown>, [0])
                         void Plotly.relayout(plotRef.current, {
                           'scene.camera': { eye: BASE_3D_EYE },
-                          'title.x': ch.titleX,
-                          'title.y': ch.titleY,
+                          'title.x': DEFAULT_3D.titleX,
+                          'title.y': DEFAULT_3D.titleY,
+                          'title.font.size': DEFAULT_3D.titleFontSize,
                         } as Record<string, unknown>).then(() => requestAnimationFrame(measureHandles))
                       }
                     }}
@@ -1528,7 +1648,7 @@ export function SynergyView({
                       value={effectiveAxis}
                       onChange={(e) => {
                         setSliceAxis(e.target.value as 'col' | 'row')
-                        setManualSlice(true)
+                        setSliceAutoMode('manual')
                       }}
                     >
                       <option value="col">
@@ -1550,7 +1670,7 @@ export function SynergyView({
                       onChange={(e) => {
                         setSliceAxis(effectiveAxis)
                         setSliceIdx(+e.target.value)
-                        setManualSlice(true)
+                        setSliceAutoMode('manual')
                       }}
                     >
                       {nonZeroFixed.map((o) => (
@@ -1569,17 +1689,39 @@ export function SynergyView({
                       <option value="sem">Mean ± SEM</option>
                     </select>
                   </label>
-                  {manualSlice && bestSlice && (
-                    <button type="button" onClick={() => setManualSlice(false)} title="Revert to auto-detected max IC50 shift slice">
-                      {t('autoMaxShift')}
+                  <div className="slice-mode-group">
+                    <button
+                      type="button"
+                      className={`slice-mode-btn ${sliceAutoMode === 'pos_synergy' ? 'active' : ''}`}
+                      disabled={!bestPosSlice}
+                      onClick={() => setSliceAutoMode('pos_synergy')}
+                      title={lang === 'kr' ? '양의 시너지(+Synergy)가 가장 잘 보이는 농도 조합으로 이동' : 'Jump to slice where positive synergy is clearest'}
+                    >
+                      {t('peakPosSynergy')}
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      className={`slice-mode-btn ${sliceAutoMode === 'max_shift' ? 'active' : ''}`}
+                      disabled={!bestShiftSlice}
+                      onClick={() => setSliceAutoMode('max_shift')}
+                      title={lang === 'kr' ? 'IC50 배수 변화(shift)가 가장 큰 농도 조합으로 이동' : 'Jump to slice with largest IC50 fold shift'}
+                    >
+                      {t('maxIc50Shift')}
+                    </button>
+                  </div>
                   <div className="slice-badges">
                     <span><strong>{sliceData.ctrl.name}</strong> IC50: {sliceData.ctrl.ic50 ? `${Number(sliceData.ctrl.ic50.toPrecision(3))} ${sliceData.varyingUnit}` : '—'}</span>
                     <span className="combo-ic50"><strong>{sliceData.combo.name}</strong> IC50: {sliceData.combo.ic50 ? `${Number(sliceData.combo.ic50.toPrecision(3))} ${sliceData.varyingUnit}` : '—'}</span>
+                    {currentSlicePeakSyn !== null && (
+                      <span className="syn-peak-badge">
+                        {sliceAutoMode === 'pos_synergy' ? (lang === 'kr' ? '양의 시너지 최대 · ' : 'Best +Syn · ') : ''}
+                        Peak +Syn: <strong>{currentSlicePeakSyn > 0 ? '+' : ''}{currentSlicePeakSyn.toFixed(1)}%</strong>
+                      </span>
+                    )}
                     {sliceData.foldShift && (
                       <span className="fold-badge">
-                        {!manualSlice && bestSlice ? 'Auto max · ' : ''}Shift: <strong>{sliceData.foldShift.toFixed(2)}×</strong>
+                        {sliceAutoMode === 'max_shift' ? (lang === 'kr' ? '최대 shift · ' : 'Max shift · ') : ''}
+                        Shift: <strong>{sliceData.foldShift.toFixed(2)}×</strong>
                       </span>
                     )}
                   </div>
@@ -1593,6 +1735,86 @@ export function SynergyView({
                 </div>
               ) : (
                 <>
+                  {selectedEl ? (() => {
+                    const defT = plotMode === 'surface3d' ? DEFAULT_3D : plotMode === 'slice' ? DEFAULT_SLICE_TITLE : DEFAULT_2D
+                    const defC = plotMode === 'surface3d' ? DEFAULT_3D : DEFAULT_2D
+                    const curTitleFs = curCustom.titleFontSize ?? defT.titleFontSize
+                    const curCbLen = curCustom.cbLen ?? defC.cbLen
+                    const curCbThick = curCustom.cbThickness ?? defC.cbThickness
+                    const curCbFs = curCustom.cbFontSize ?? defC.cbFontSize
+                    return (
+                      <div className="el-inspector" role="toolbar" aria-label={selectedEl === 'title' ? 'Title style editor' : 'Colorbar style editor'}>
+                        {selectedEl === 'title' ? (
+                          <>
+                            <span className="el-inspector-badge">{lang === 'kr' ? '제목 편집' : 'Title'}</span>
+                            <label>
+                              {lang === 'kr' ? '글씨 크기' : 'Font size'}
+                              <span className="font-stepper">
+                                <button type="button" onClick={() => updateTitleFontSize(curTitleFs - 1)} title="Decrease font size">A−</button>
+                                <input
+                                  type="range" min={9} max={32} step={1} value={Math.round(curTitleFs)}
+                                  onChange={(e) => updateTitleFontSize(+e.target.value)}
+                                />
+                                <span className="el-val">{Math.round(curTitleFs)}px</span>
+                                <button type="button" onClick={() => updateTitleFontSize(curTitleFs + 1)} title="Increase font size">A+</button>
+                              </span>
+                            </label>
+                            <div className="el-inspector-actions">
+                              <button type="button" onClick={centerTitleX}>
+                                {lang === 'kr' ? '가운데 정렬' : 'Center X'}
+                              </button>
+                              <button type="button" onClick={resetSelectedElement}>
+                                {t('reset')}
+                              </button>
+                              <button type="button" className="el-done-btn" onClick={() => setSelectedEl(null)}>
+                                {lang === 'kr' ? '완료' : 'Done'}
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <span className="el-inspector-badge">
+                              {plotMode === 'viab2d' ? (lang === 'kr' ? '% 막대' : '% Bar') : (lang === 'kr' ? 'Synergy 막대' : 'Colorbar')}
+                            </span>
+                            <label>
+                              {lang === 'kr' ? '길이' : 'Length'}
+                              <input
+                                type="range" min={0.15} max={0.95} step={0.02} value={curCbLen}
+                                onChange={(e) => updateCbLen(+e.target.value)}
+                              />
+                              <span className="el-val">{Math.round(curCbLen * 100)}%</span>
+                            </label>
+                            <label>
+                              {lang === 'kr' ? '두께' : 'Width'}
+                              <input
+                                type="range" min={8} max={30} step={1} value={curCbThick}
+                                onChange={(e) => updateCbThickness(+e.target.value)}
+                              />
+                              <span className="el-val">{curCbThick}px</span>
+                            </label>
+                            <label>
+                              {lang === 'kr' ? '글씨' : 'Font'}
+                              <span className="font-stepper">
+                                <button type="button" onClick={() => updateCbFontSize(curCbFs - 1)} title="Decrease colorbar font">A−</button>
+                                <span className="el-val">{curCbFs}px</span>
+                                <button type="button" onClick={() => updateCbFontSize(curCbFs + 1)} title="Increase colorbar font">A+</button>
+                              </span>
+                            </label>
+                            <div className="el-inspector-actions">
+                              <button type="button" onClick={resetSelectedElement}>
+                                {t('reset')}
+                              </button>
+                              <button type="button" className="el-done-btn" onClick={() => setSelectedEl(null)}>
+                                {lang === 'kr' ? '완료' : 'Done'}
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )
+                  })() : (
+                    <div className="el-toolbar-idle">{t('dragElementsHint')}</div>
+                  )}
                   <div className="syn-plot-wrap" ref={wrapRef}>
                     <div
                       ref={plotRef}
@@ -1610,10 +1832,10 @@ export function SynergyView({
                             height: handleBoxes.title.height + 8,
                           }}
                           onPointerDown={(e) => startDragElement('title', e)}
-                          title={lang === 'kr' ? '드래그하여 제목 위치 이동' : 'Drag to move graph title'}
+                          title={lang === 'kr' ? '클릭하여 글씨 크기 편집 · 드래그하여 이동' : 'Click to edit font size · Drag to move'}
                         >
                           {selectedEl === 'title' && (
-                            <span className="drag-tag">{lang === 'kr' ? '제목 · 이동' : 'Title · Move'}</span>
+                            <span className="drag-tag">{lang === 'kr' ? '제목 · 편집 중' : 'Title · Editing'}</span>
                           )}
                         </div>
                       )}
@@ -1627,10 +1849,10 @@ export function SynergyView({
                             height: handleBoxes.colorbar.height + 8,
                           }}
                           onPointerDown={(e) => startDragElement('colorbar', e)}
-                          title={lang === 'kr' ? '드래그하여 Synergy 막대 이동 · 상/하 핸들로 크기 조절' : 'Drag to move colorbar · Drag top/bottom handles to resize'}
+                          title={lang === 'kr' ? '클릭하여 길이·두께·글씨 편집 · 드래그하여 이동' : 'Click to edit length/width/font · Drag to move'}
                         >
                           {selectedEl === 'colorbar' && (
-                            <span className="drag-tag">{lang === 'kr' ? '막대 · 이동/크기' : 'Bar · Move/Resize'}</span>
+                            <span className="drag-tag">{lang === 'kr' ? '막대 · 편집 중' : 'Bar · Editing'}</span>
                           )}
                           <div
                             className="cb-resize-knob top"
@@ -1646,7 +1868,6 @@ export function SynergyView({
                       )}
                     </div>
                   </div>
-                  <p className="hint-sm">{t('dragElementsHint')}</p>
                 </>
               )}
             </div>

@@ -141,10 +141,12 @@ const MESSAGES = {
     en: '100% Local in Browser — Your data never leaves your computer.',
   },
   dragElementsHint: {
-    kr: '제목·Synergy 막대를 클릭해 드래그 이동(막대 하단 핸들로 크기 조절, 방향키 미세조정)',
-    en: 'Click & drag title or colorbar to reposition (drag bottom handle to resize, arrow keys to nudge)',
+    kr: '제목·Synergy 막대를 클릭하면 길이·두께·글씨 크기를 조절할 수 있고 드래그·방향키로 이동할 수 있습니다 (휠은 3D 그래프만 확대/축소)',
+    en: 'Click title or colorbar to adjust length, thickness & font size, or drag/arrow-keys to move (scroll zooms only the 3D plot)',
   },
-  resetElementPos: { kr: '위치 초기화', en: 'Reset pos' },
+  resetElementPos: { kr: '편집 초기화', en: 'Reset style' },
+  peakPosSynergy: { kr: '양의 시너지 최대', en: 'Peak +Synergy' },
+  maxIc50Shift: { kr: '최대 IC50 shift', en: 'Max IC50 shift' },
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

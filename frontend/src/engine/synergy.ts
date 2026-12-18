@@ -338,17 +338,6 @@ export function computeSynergy(st: SynergyState): SynergyResult {
   }
 }
 
-const BASE_PKC_RAW = [
-  ['0.7447', '0.7263', '0.6895', '0.5603', '0.5667', '0.429', '0.2481'],
-  ['0.6505', '0.6602', '0.6393', '0.5991', '0.5251', '0.3831', '0.2304'],
-  ['0.6088', '0.6036', '0.6303', '0.5135', '0.4113', '0.3141', '0.2061'],
-  ['0.5069', '0.5035', '0.5206', '0.4527', '0.3475', '0.2789', '0.185'],
-  ['0.4516', '0.4643', '0.4647', '0.3774', '0.2858', '0.2409', '0.168'],
-  ['0.2819', '0.2774', '0.269', '0.2484', '0.2148', '0.1736', '0.1405'],
-  ['0.1676', '0.1747', '0.1734', '0.1432', '0.1439', '0.1231', '0.1214'],
-]
-const BASE_PKC_BLANKS = ['0.086', '0.0871', '0.0872', '0.0879', '0.0881', '0.0879', '0.0886']
-
 /** Empty initial synergy table (5×5 blank grid; auto-resizes on paste or import). */
 export function blankSynergyState(): SynergyState {
   const R = 5, C = 5
@@ -373,43 +362,66 @@ export function blankSynergyState(): SynergyState {
   }
 }
 
-/** Exact dataset from the user's screenshots (1 replicate). */
-export function sampleSynergyState(): SynergyState {
+/**
+ * Synthetic 3-replicate combination assay demo (Drug A × Drug B, 7×7 grid).
+ * Generated from realistic 4PL single-agent dose–response curves with a clear
+ * positive Bliss synergy hotspot in mid-dose combinations + reproducible biological noise.
+ */
+export function sampleSynergyTriplicateState(): SynergyState {
+  const rowDosesNum = [0, 1, 3, 10, 30, 100, 300]
+  const colDosesNum = [0, 2, 6, 20, 60, 200, 600]
+  const inhib4PL = (d: number, ic50: number, hill: number) =>
+    d <= 0 ? 0 : 94 / (1 + Math.pow(ic50 / d, hill))
+
+  // Build ideal viability (%) matrix with a smooth positive synergy peak around (row 3..4, col 3..4)
+  const baseViab: number[][] = rowDosesNum.map((dr, r) =>
+    colDosesNum.map((dc, c) => {
+      const iA = inhib4PL(dr, 45, 1.2)
+      const iB = inhib4PL(dc, 140, 1.1)
+      const blissExp = iA + iB - (iA * iB) / 100
+      let synBump = 0
+      if (r > 0 && c > 0) {
+        const dPos = ((r - 3.2) ** 2) / 1.8 + ((c - 3.6) ** 2) / 1.9
+        const dNeg = ((r - 1.2) ** 2) / 1.1 + ((c - 1.3) ** 2) / 1.2
+        synBump = 28 * Math.exp(-dPos) - 7 * Math.exp(-dNeg)
+      }
+      return Math.max(4, Math.min(102, 100 - (blissExp + synBump)))
+    }),
+  )
+
+  let seed = 1337
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647
+    return (seed / 2147483647) * 2 - 1 // [-1, 1]
+  }
+
+  const makeRep = (name: string): SynergyPlate => {
+    const blanks = rowDosesNum.map(() => (0.082 + rand() * 0.003).toFixed(4))
+    const ctrlNet = 0.96 + rand() * 0.03
+    const raw = baseViab.map((row, r) => {
+      const b = Number(blanks[r])
+      return row.map((vPct) => {
+        const noisyPct = Math.max(2, vPct * (1 + rand() * 0.028))
+        return (b + ctrlNet * (noisyPct / 100)).toFixed(4)
+      })
+    })
+    return { name, raw, blanks }
+  }
+
   return {
-    title: 'PKC412 × CBS201133 (Bliss Synergy)',
-    drugRow: 'PKC412',
+    title: 'Drug A × Drug B (Mean of 3 Replicates)',
+    drugRow: 'Drug A',
     rowUnit: 'nM',
-    drugCol: 'CBS201133',
+    drugCol: 'Drug B',
     colUnit: 'nM',
-    rowDoses: ['0', '0.3125', '0.625', '1.25', '2.5', '5', '10'],
-    colDoses: ['0', '12.5', '25', '50', '100', '200', '400'],
-    plates: [{ name: 'Rep 1', raw: BASE_PKC_RAW.map((r) => [...r]), blanks: [...BASE_PKC_BLANKS] }],
+    rowDoses: rowDosesNum.map(String),
+    colDoses: colDosesNum.map(String),
+    plates: [makeRep('Rep 1'), makeRep('Rep 2'), makeRep('Rep 3')],
     activePlate: 0,
     blankMode: 'row',
     fixedBlank: '0',
     inputMode: 'raw_viability',
     method: 'bliss',
-  }
-}
-
-/** 3-replicate demo based on PKC412 × CBS201133 (reproducible slight biological noise). */
-export function sampleSynergyTriplicateState(): SynergyState {
-  const base = sampleSynergyState()
-  let seed = 42
-  const jitter = () => {
-    seed = (seed * 16807) % 2147483647
-    return ((seed / 2147483647) - 0.5) * 0.04
-  }
-  const makeRep = (name: string): SynergyPlate => ({
-    name,
-    raw: BASE_PKC_RAW.map((row) => row.map((v) => Math.max(0.09, Number(v) * (1 + jitter())).toFixed(4))),
-    blanks: BASE_PKC_BLANKS.map((v) => Math.max(0.05, Number(v) + jitter() * 0.05).toFixed(4)),
-  })
-  return {
-    ...base,
-    title: 'PKC412 × CBS201133 (Mean of 3 Replicates)',
-    plates: [base.plates[0], makeRep('Rep 2'), makeRep('Rep 3')],
-    activePlate: 0,
   }
 }
 
@@ -678,8 +690,11 @@ const VIAB_COLOR_STOPS: [number, [number, number, number]][] = [
 
 export interface SynergySvgLayoutOverride {
   titlePos?: { x: number; y: number } | null
+  titleFontSize?: number | null
   cbPos?: { x: number; y: number } | null
   cbLen?: number | null
+  cbThickness?: number | null
+  cbFontSize?: number | null
 }
 
 /** Pure TS vector SVG renderer for the 2D annotated Synergy Heatmap (for instant 300 dpi PNG/SVG/PDF export). */
@@ -710,9 +725,10 @@ export function renderSynergyToSvg(
   const parts: string[] = []
 
   const titleText = st.title || `${st.drugRow} × ${st.drugCol}`
+  const titleSize = override?.titleFontSize ?? 15
   const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
-  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + 12)) : 26
-  parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : 26
+  parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="${titleSize}" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
 
   for (let r = 0; r < R; r++) {
     for (let c = 0; c < C; c++) {
@@ -748,9 +764,11 @@ export function renderSynergyToSvg(
   }
   parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
 
-  const cbW = 16
+  const cbW = override?.cbThickness ?? 16
+  const cbTickFs = override?.cbFontSize ?? 10.5
+  const cbTitleFs = (override?.cbFontSize ?? 10.5) + 1
   const cbH = override?.cbLen ? Math.max(60, Math.min(pH, pH * override.cbLen)) : pH
-  const cbX = override?.cbPos ? Math.max(8, Math.min(W - 64, override.cbPos.x * W)) : mL + pW + 12
+  const cbX = override?.cbPos ? Math.max(8, Math.min(W - cbW - 48, override.cbPos.x * W)) : mL + pW + 12
   const cbCenterY = override?.cbPos ? Math.max(cbH / 2 + 8, Math.min(H - cbH / 2 - 8, (1 - override.cbPos.y) * H)) : mT + pH / 2
   const cbY = cbCenterY - cbH / 2
   parts.push(`<defs><linearGradient id="synGrad" x1="0" y1="0" x2="0" y2="1">
@@ -764,10 +782,10 @@ export function renderSynergyToSvg(
   for (const [frac, val] of [[0, absMax], [0.25, absMax / 2], [0.5, 0], [0.75, -absMax / 2], [1, -absMax]] as [number, number][]) {
     const ty = cbY + frac * cbH
     parts.push(`<line x1="${(cbX + cbW).toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(cbX + cbW + 4).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#000" stroke-width="1.2"/>`)
-    parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + 4).toFixed(1)}" font-size="10.5" font-weight="600" fill="#0f172a">${val.toFixed(0)}</text>`)
+    parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + cbTickFs * 0.36).toFixed(1)}" font-size="${cbTickFs}" font-weight="600" fill="#0f172a">${val.toFixed(0)}</text>`)
   }
   const cbLabelX = Math.min(W - 12, cbX + cbW + 42)
-  parts.push(`<text x="${cbLabelX.toFixed(1)}" y="${cbCenterY.toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a" transform="rotate(-90 ${cbLabelX.toFixed(1)} ${cbCenterY.toFixed(1)})">Synergy Score (%)</text>`)
+  parts.push(`<text x="${cbLabelX.toFixed(1)}" y="${cbCenterY.toFixed(1)}" text-anchor="middle" font-size="${cbTitleFs}" font-weight="700" fill="#0f172a" transform="rotate(-90 ${cbLabelX.toFixed(1)} ${cbCenterY.toFixed(1)})">Synergy Score (%)</text>`)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
 <rect width="100%" height="100%" fill="white"/>
@@ -793,9 +811,10 @@ export function renderViabilityToSvg(
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const parts: string[] = []
   const titleText = `${st.title || 'Dose–response'} — %${showSd ? ` (n=${res.nReplicates})` : ''}`
+  const titleSize = override?.titleFontSize ?? 15
   const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
-  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + 12)) : 26
-  parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : 26
+  parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="${titleSize}" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
 
   for (let r = 0; r < R; r++) {
     for (let c = 0; c < C; c++) {
@@ -830,9 +849,11 @@ export function renderViabilityToSvg(
   }
   parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
 
-  const cbW = 16
+  const cbW = override?.cbThickness ?? 16
+  const cbTickFs = override?.cbFontSize ?? 10.5
+  const cbTitleFs = (override?.cbFontSize ?? 10.5) + 1
   const cbH = override?.cbLen ? Math.max(60, Math.min(pH, pH * override.cbLen)) : pH
-  const cbX = override?.cbPos ? Math.max(8, Math.min(W - 54, override.cbPos.x * W)) : mL + pW + 12
+  const cbX = override?.cbPos ? Math.max(8, Math.min(W - cbW - 38, override.cbPos.x * W)) : mL + pW + 12
   const cbCenterY = override?.cbPos ? Math.max(cbH / 2 + 16, Math.min(H - cbH / 2 - 8, (1 - override.cbPos.y) * H)) : mT + pH / 2
   const cbY = cbCenterY - cbH / 2
   parts.push(`<defs><linearGradient id="viabGrad" x1="0" y1="0" x2="0" y2="1">
@@ -846,9 +867,9 @@ export function renderViabilityToSvg(
   for (const [frac, val] of [[0, 100], [0.2, 80], [0.4, 60], [0.6, 40], [0.8, 20], [1, 0]] as [number, number][]) {
     const ty = cbY + frac * cbH
     parts.push(`<line x1="${(cbX + cbW).toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(cbX + cbW + 4).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#000" stroke-width="1.2"/>`)
-    parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + 4).toFixed(1)}" font-size="10.5" font-weight="600" fill="#0f172a">${val}</text>`)
+    parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + cbTickFs * 0.36).toFixed(1)}" font-size="${cbTickFs}" font-weight="600" fill="#0f172a">${val}</text>`)
   }
-  parts.push(`<text x="${(cbX + cbW / 2).toFixed(1)}" y="${(cbY - 8).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">%</text>`)
+  parts.push(`<text x="${(cbX + cbW / 2).toFixed(1)}" y="${(cbY - 8).toFixed(1)}" text-anchor="middle" font-size="${cbTitleFs}" font-weight="700" fill="#0f172a">%</text>`)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
 <rect width="100%" height="100%" fill="white"/>
@@ -1078,6 +1099,68 @@ export function computeSliceDoseResponse(
 
 /**
  * Scan all non-zero fixed doses along both axes ('col' and 'row') and return
+ * the slice where positive synergy is most clearly visible (highest peak + broad positive area,
+ * preferring fixed doses whose single-agent baseline still retains ≥ 30% signal so curve shift is clear).
+ */
+export function findBestPositiveSynergySlice(
+  res: SynergyResult,
+): { axis: 'col' | 'row'; fixedIdx: number; peakSynergy: number | null } | null {
+  const R = res.rowDoses.length
+  const C = res.colDoses.length
+  const ctrlR = Math.max(0, res.rowDoses.findIndex((d) => d === 0))
+  const ctrlC = Math.max(0, res.colDoses.findIndex((d) => d === 0))
+
+  interface Cand { axis: 'col' | 'row'; fixedIdx: number; peak: number; score: number; healthy: boolean }
+  const cands: Cand[] = []
+
+  // Fix column c (vary rows)
+  for (let c = 0; c < C; c++) {
+    if (!(res.colDoses[c] > 0)) continue
+    const vals: number[] = []
+    for (let r = 0; r < R; r++) {
+      if (!(res.rowDoses[r] > 0)) continue
+      const v = res.synergy[r]?.[c]
+      if (v !== null && v !== undefined && Number.isFinite(v)) vals.push(v)
+    }
+    if (!vals.length) continue
+    const peak = Math.max(...vals)
+    const sumPos = vals.filter((v) => v > 0).reduce((a, b) => a + b, 0)
+    const baseViab = res.viabilityPct[ctrlR]?.[c]
+    const healthy = baseViab === null || baseViab === undefined || baseViab >= 30
+    cands.push({ axis: 'col', fixedIdx: c, peak, score: peak + 0.35 * sumPos, healthy })
+  }
+
+  // Fix row r (vary cols)
+  for (let r = 0; r < R; r++) {
+    if (!(res.rowDoses[r] > 0)) continue
+    const vals: number[] = []
+    for (let c = 0; c < C; c++) {
+      if (!(res.colDoses[c] > 0)) continue
+      const v = res.synergy[r]?.[c]
+      if (v !== null && v !== undefined && Number.isFinite(v)) vals.push(v)
+    }
+    if (!vals.length) continue
+    const peak = Math.max(...vals)
+    const sumPos = vals.filter((v) => v > 0).reduce((a, b) => a + b, 0)
+    const baseViab = res.viabilityPct[r]?.[ctrlC]
+    const healthy = baseViab === null || baseViab === undefined || baseViab >= 30
+    cands.push({ axis: 'row', fixedIdx: r, peak, score: peak + 0.35 * sumPos, healthy })
+  }
+
+  if (!cands.length) return null
+  const pickBest = (list: Cand[]) =>
+    list.length ? list.reduce((a, b) => (b.score > a.score ? b : a)) : null
+
+  const best =
+    pickBest(cands.filter((x) => x.peak > 0 && x.healthy)) ??
+    pickBest(cands.filter((x) => x.peak > 0)) ??
+    pickBest(cands)
+
+  return best ? { axis: best.axis, fixedIdx: best.fixedIdx, peakSynergy: cleanNum(best.peak) } : null
+}
+
+/**
+ * Scan all non-zero fixed doses along both axes ('col' and 'row') and return
  * the slice that produces the largest IC50 fold shift (ctrl.ic50 / combo.ic50).
  * Prefers well-fitted curves (R² > 0.5) and falls back to any valid shift or peak synergy.
  */
@@ -1192,9 +1275,10 @@ export function renderSliceToSvg(
   // Labels & legend
   g.push(`<text x="${mL + pW / 2}" y="${H - 12}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(slice.varyingDrug)} Concentration${slice.varyingUnit ? ` (${esc(slice.varyingUnit)})` : ''}</text>`)
   g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${slice.normalizeToZero ? 'Relative (%)' : '%'}</text>`)
+  const titleSize = override?.titleFontSize ?? 14
   const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
-  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + 12)) : 22
-  g.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="14" font-weight="700">${esc(title)}</text>`)
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : 22
+  g.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="${titleSize}" font-weight="700">${esc(title)}</text>`)
 
   const lx = mL + pW - 190, ly = mT + 14
   g.push(`<rect x="${lx - 10}" y="${ly - 12}" width="194" height="46" fill="white" fill-opacity="0.9" stroke="#cbd5e1" rx="4"/>`)
