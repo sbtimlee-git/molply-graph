@@ -3,6 +3,7 @@ import { api, ENGINE, type AnalysisResult, type GroupResult, type Style, type Ba
 import { subscribeStatus, warmup } from './pyodideEngine'
 import { DataGrid } from './components/DataGrid'
 import { StylePanel } from './components/StylePanel'
+import { GraphSizeBar } from './components/GraphSizeBar'
 import { TableSetup } from './components/TableSetup'
 import { ResultsTable } from './components/ResultsTable'
 import { GroupResults } from './components/GroupResults'
@@ -14,6 +15,7 @@ import {
   type GroupError, type LayoutPanel, type LayoutState, type Project,
 } from './project'
 import { blankSynergyState, type SynergyState } from './engine/synergy'
+import { blankScatterSheet, importScatterFile, type ScatterSheet } from './engine/scatterPlots'
 import {
   buildEditorProjectsFromSelection, buildSynergyStateFromSelection, readClipboardTextToWorkbook, readWorkbookFile,
   type ParsedWorkbook,
@@ -39,10 +41,12 @@ const loadGraphView = () => import('./components/GraphView').then((m) => ({ defa
 const loadBarGraph = () => import('./components/BarGraph').then((m) => ({ default: m.BarGraph }))
 const loadLayoutView = () => import('./components/LayoutView').then((m) => ({ default: m.LayoutView }))
 const loadSynergyView = () => import('./components/SynergyView').then((m) => ({ default: m.SynergyView }))
+const loadScatterView = () => import('./components/ScatterView').then((m) => ({ default: m.ScatterView }))
 const GraphView = lazy(loadGraphView)
 const BarGraph = lazy(loadBarGraph)
 const LayoutView = lazy(loadLayoutView)
 const SynergyView = lazy(loadSynergyView)
+const ScatterView = lazy(loadScatterView)
 
 function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob)
@@ -65,14 +69,16 @@ export default function App() {
   const [gresult, setGresult] = useState<GroupResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [view, setView] = useState<'editor' | 'layout' | 'synergy'>('editor')
+  const [view, setView] = useState<'editor' | 'layout' | 'synergy' | 'scatter'>('editor')
   const [synergyState, setSynergyState] = useState<SynergyState>(blankSynergyState)
+  const [scatterSheets, setScatterSheets] = useState<ScatterSheet[]>(() => [blankScatterSheet('volcano', 'Sheet 1')])
+  const [activeScatterIdx, setActiveScatterIdx] = useState(0)
   const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
   const [copiedFlash, setCopiedFlash] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [sheetsOpen, setSheetsOpen] = useState(true)
-  const [examplesOpen, setExamplesOpen] = useState(true)
+  const [examplesOpen, setExamplesOpen] = useState(false)
   const [openMenu, setOpenMenu] = useState<'upload' | 'export' | null>(null)
   const [pendingImport, setPendingImport] = useState<{
     workbook: ParsedWorkbook
@@ -262,6 +268,18 @@ export default function App() {
   }
 
   const openData = async (f: File) => {
+    if (IS_DEV && view === 'scatter') {
+      try {
+        const safeSc = Math.min(Math.max(0, activeScatterIdx), Math.max(0, scatterSheets.length - 1))
+        const cur = scatterSheets[safeSc] ?? scatterSheets[0]
+        const next = await importScatterFile(f, cur)
+        setScatterSheets((prev) => prev.map((s, i) => (i === safeSc ? { ...next, name: f.name.replace(/\.[^.]+$/, '') } : s)))
+        setError(null)
+      } catch (e) {
+        setError((e as Error).message)
+      }
+      return
+    }
     await openImportWizard(f, view === 'synergy' ? 'synergy' : 'editor')
   }
 
@@ -303,7 +321,7 @@ export default function App() {
     if (/\.json$/i.test(file.name)) {
       void openProject(file)
     } else if (/\.(xlsx|xls|xlsm|csv|tsv|txt)$/i.test(file.name)) {
-      void openImportWizard(file, view === 'synergy' ? 'synergy' : 'editor')
+      void openData(file)
     } else {
       setError(`Unsupported file type: ${file.name} (expected .xlsx, .xls, .csv, .tsv, or .json)`)
     }
@@ -316,6 +334,9 @@ export default function App() {
     y_min: parseCell(graphStyle.yMin), y_max: parseCell(graphStyle.yMax),
     points: graphStyle.points, marker_size: graphStyle.markerSize, line_width: graphStyle.lineWidth,
     legend: graphStyle.legend === 'auto' ? null : graphStyle.legend === 'show',
+    plot_width: graphStyle.plotWidth > 0 ? graphStyle.plotWidth : undefined,
+    plot_height: graphStyle.plotHeight || 420,
+    font_size: graphStyle.fontSize || 13,
     series: graphStyle.series,
   })
 
@@ -406,6 +427,13 @@ export default function App() {
       setSynergyState(blankSynergyState())
       return
     }
+    if (IS_DEV && view === 'scatter') {
+      const safeSc = Math.min(Math.max(0, activeScatterIdx), Math.max(0, scatterSheets.length - 1))
+      const curKind = scatterSheets[safeSc]?.kind ?? 'volcano'
+      setScatterSheets([blankScatterSheet(curKind, 'Sheet 1')])
+      setActiveScatterIdx(0)
+      return
+    }
     const tt = project.tableType
     loadSample(blankProject(tt === 'column'
       ? { tableType: tt, format: 'replicates', groups: 3, replicates: 1, rows: 6 }
@@ -439,7 +467,7 @@ export default function App() {
         <div className="drop-overlay">
           <div className="drop-overlay-box">
             <strong>{t('dropTitle')}</strong>
-            <span>{view === 'synergy' ? t('dropSubSynergy') : t('dropSubEditor')}</span>
+            <span>{view === 'synergy' ? t('dropSubSynergy') : view === 'scatter' ? t('dropSubScatter') : t('dropSubEditor')}</span>
           </div>
         </div>
       )}
@@ -470,6 +498,11 @@ export default function App() {
           <button type="button" className={`tab-btn ${view === 'synergy' ? 'active' : ''}`} onClick={() => setView('synergy')}>
             {t('navSynergy')}
           </button>
+          {IS_DEV && (
+            <button type="button" className={`tab-btn ${view === 'scatter' ? 'active' : ''}`} onClick={() => setView('scatter')}>
+              {t('navScatter')}
+            </button>
+          )}
           {IS_DEV && (
             <button type="button" className={`tab-btn ${view === 'layout' ? 'active' : ''}`} onClick={() => setView('layout')}>
               {t('navLayout')}{layoutState.panels.length ? ` (${layoutState.panels.length})` : ''}
@@ -600,6 +633,21 @@ export default function App() {
                 targetPlateName,
               })
             }}
+          />
+        </Suspense>
+      ) : IS_DEV && view === 'scatter' ? (
+        <Suspense fallback={<div className="empty">Loading scatter workspace…</div>}>
+          <ScatterView
+            sheets={scatterSheets}
+            activeIdx={activeScatterIdx}
+            onChangeSheets={(next, nextIdx) => {
+              setScatterSheets(next)
+              if (nextIdx !== undefined) setActiveScatterIdx(nextIdx)
+            }}
+            onDownload={download}
+            onError={setError}
+            actionsRef={childActionsRef}
+            sidebarOpen={sidebarOpen}
           />
         </Suspense>
       ) : IS_DEV && view === 'layout' ? (
@@ -962,6 +1010,19 @@ export default function App() {
                       <input placeholder="X axis" value={project.xLabel} onChange={(e) => set('xLabel', e.target.value)} />
                       <input placeholder="Y axis" value={project.yLabel} onChange={(e) => set('yLabel', e.target.value)} />
                     </div>
+                    <GraphSizeBar
+                      width={project.style.plotWidth ?? 0}
+                      height={project.style.plotHeight ?? 420}
+                      fontSize={project.style.fontSize ?? 13}
+                      defaultHeight={420}
+                      defaultFontSize={13}
+                      onChange={(patch) => set('style', {
+                        ...project.style,
+                        ...(patch.width !== undefined ? { plotWidth: patch.width } : {}),
+                        ...(patch.height !== undefined ? { plotHeight: patch.height } : {}),
+                        ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+                      })}
+                    />
                     <StylePanel
                       style={project.style}
                       seriesNames={project.groups.map((g, i) => g.trim() || defaultGroupName(i))}

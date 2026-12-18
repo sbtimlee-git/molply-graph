@@ -168,6 +168,9 @@ export interface Style {
   line_width?: number
   legend?: boolean | null
   x_rotation?: number
+  plot_width?: number
+  plot_height?: number
+  font_size?: number
   series?: { color?: string; marker?: string }[]
 }
 

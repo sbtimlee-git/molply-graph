@@ -86,8 +86,15 @@ function polylinePath(xs: number[], ys: number[]): string {
 }
 
 function drawXYPanel(result: AnalysisResult, style: Partial<Style>, W: number, H: number): string {
-  const mL = 68, mR = 24, mT = 36, mB = 56
-  const pW = W - mL - mR, pH = H - mT - mB
+  const fs = style.font_size ?? 12
+  const tickFs = Math.max(7, fs - 1)
+  const axisFs = fs + 1
+  const titleFs = fs + 2.5
+  const mL = Math.round(50 + fs * 1.6)
+  const mR = 24
+  const mT = style.title ? Math.round(24 + titleFs * 1.1) : 22
+  const mB = Math.round(38 + fs * 1.6)
+  const pW = Math.max(80, W - mL - mR), pH = Math.max(80, H - mT - mB)
   const xLog = style.x_scale === 'log'
   const yLog = style.y_scale === 'log'
   const band = style.band ?? 'none'
@@ -230,34 +237,35 @@ function drawXYPanel(result: AnalysisResult, style: Partial<Style>, W: number, H
     const px = sx(tv)
     if (px < mL - 1 || px > mL + pW + 1) continue
     g.push(`<line x1="${px.toFixed(2)}" y1="${mT + pH}" x2="${px.toFixed(2)}" y2="${mT + pH + 6}" stroke="#000" stroke-width="2"/>`)
-    g.push(`<text x="${px.toFixed(2)}" y="${mT + pH + 20}" text-anchor="middle" font-size="11" font-weight="700">${esc(fmtTick(tv, xLog))}</text>`)
+    g.push(`<text x="${px.toFixed(2)}" y="${(mT + pH + 8 + tickFs).toFixed(1)}" text-anchor="middle" font-size="${tickFs}" font-weight="700">${esc(fmtTick(tv, xLog))}</text>`)
   }
   const yTicks = yLog ? logTicks(yLo, yHi) : niceTicks(yLo, yHi, 5)
   for (const tv of yTicks) {
     const py = sy(tv)
     if (py < mT - 1 || py > mT + pH + 1) continue
     g.push(`<line x1="${mL - 6}" y1="${py.toFixed(2)}" x2="${mL}" y2="${py.toFixed(2)}" stroke="#000" stroke-width="2"/>`)
-    g.push(`<text x="${mL - 10}" y="${(py + 4).toFixed(2)}" text-anchor="end" font-size="11" font-weight="700">${esc(fmtTick(tv, yLog))}</text>`)
+    g.push(`<text x="${mL - 10}" y="${(py + tickFs * 0.36).toFixed(2)}" text-anchor="end" font-size="${tickFs}" font-weight="700">${esc(fmtTick(tv, yLog))}</text>`)
   }
 
   // Labels & Title
   const xLbl = style.x_label || (result.x_transform === 'log10' ? 'log[X]' : 'X')
   const yLbl = style.y_label || 'Y'
-  g.push(`<text x="${mL + pW / 2}" y="${H - 12}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(xLbl)}</text>`)
-  g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${esc(yLbl)}</text>`)
+  g.push(`<text x="${mL + pW / 2}" y="${H - 10}" text-anchor="middle" font-size="${axisFs}" font-weight="700">${esc(xLbl)}</text>`)
+  g.push(`<text x="${Math.max(14, axisFs + 5)}" y="${mT + pH / 2}" text-anchor="middle" font-size="${axisFs}" font-weight="700" transform="rotate(-90 ${Math.max(14, axisFs + 5)} ${mT + pH / 2})">${esc(yLbl)}</text>`)
   if (style.title) {
-    g.push(`<text x="${mL + pW / 2}" y="20" text-anchor="middle" font-size="14" font-weight="700">${esc(style.title)}</text>`)
+    g.push(`<text x="${mL + pW / 2}" y="${Math.round(titleFs + 6)}" text-anchor="middle" font-size="${titleFs}" font-weight="700">${esc(style.title)}</text>`)
   }
 
   // Legend
   const showLegend = style.legend === null || style.legend === undefined ? result.series.length > 1 : style.legend
   if (showLegend) {
+    const rowStep = Math.round(tickFs * 1.55)
     result.series.forEach((s, i) => {
       const color = perSeries[i]?.color || PALETTE[i % PALETTE.length]
       const marker = perSeries[i]?.marker || DEFAULT_MARKERS[i % DEFAULT_MARKERS.length]
-      const lx = mL + 14, ly = mT + 14 + i * 18
-      g.push(markerSvg(marker, lx, ly - 3, 4, color))
-      g.push(`<text x="${lx + 10}" y="${ly}" font-size="11" font-weight="700">${esc(s.name)}</text>`)
+      const lx = mL + 14, ly = mT + tickFs + 4 + i * rowStep
+      g.push(markerSvg(marker, lx, ly - tickFs * 0.3, Math.max(3.5, tickFs * 0.35), color))
+      g.push(`<text x="${lx + 10}" y="${ly}" font-size="${tickFs}" font-weight="700">${esc(s.name)}</text>`)
     })
   }
   return g.join('\n')
@@ -293,8 +301,15 @@ function drawShapeSvg(sh: ShapeStats, sx: (v: number) => number, sy: (v: number)
 
 function drawGroupsPanel(result: GroupResult, style: Partial<Style>, W: number, H: number): string {
   const rot = style.x_rotation ?? 0
-  const mL = 68, mR = 24, mT = 36, mB = rot ? 74 : 52
-  const pW = W - mL - mR, pH = H - mT - mB
+  const fs = style.font_size ?? 12
+  const tickFs = Math.max(7, fs - 1)
+  const axisFs = fs + 1
+  const titleFs = fs + 2.5
+  const mL = Math.round(50 + fs * 1.6)
+  const mR = 24
+  const mT = style.title ? Math.round(24 + titleFs * 1.1) : 22
+  const mB = Math.round((rot ? 56 : 36) + fs * 1.6)
+  const pW = Math.max(80, W - mL - mR), pH = Math.max(80, H - mT - mB)
   const yLog = style.y_scale === 'log'
   const lw = style.line_width ?? 2
   const r = (style.marker_size ?? 7) * 0.48
@@ -381,7 +396,7 @@ function drawGroupsPanel(result: GroupResult, style: Partial<Style>, W: number, 
   for (const b of result.brackets) {
     const bx1 = sx(b.x1), bx2 = sx(b.x2), by = sy(b.y), by0 = sy(b.y - b.tick)
     g.push(`<path d="M${bx1.toFixed(1)},${by0.toFixed(1)} V${by.toFixed(1)} H${bx2.toFixed(1)} V${by0.toFixed(1)}" fill="none" stroke="#000" stroke-width="1.3"/>`)
-    g.push(`<text x="${((bx1 + bx2) / 2).toFixed(1)}" y="${(by - 4).toFixed(1)}" text-anchor="middle" font-size="${b.label === 'ns' ? 10 : 13}" font-weight="700">${esc(b.label)}</text>`)
+    g.push(`<text x="${((bx1 + bx2) / 2).toFixed(1)}" y="${(by - 4).toFixed(1)}" text-anchor="middle" font-size="${b.label === 'ns' ? Math.max(8, tickFs - 1) : fs + 1}" font-weight="700">${esc(b.label)}</text>`)
   }
 
   // Axes
@@ -392,9 +407,9 @@ function drawGroupsPanel(result: GroupResult, style: Partial<Style>, W: number, 
     g.push(`<line x1="${px.toFixed(1)}" y1="${mT + pH}" x2="${px.toFixed(1)}" y2="${mT + pH + 6}" stroke="#000" stroke-width="2"/>`)
     const lbl = esc(result.ticks.labels[idx] ?? '')
     if (rot) {
-      g.push(`<text x="${px.toFixed(1)}" y="${mT + pH + 16}" text-anchor="end" font-size="11" font-weight="700" transform="rotate(-${rot} ${px.toFixed(1)} ${mT + pH + 16})">${lbl}</text>`)
+      g.push(`<text x="${px.toFixed(1)}" y="${(mT + pH + 6 + tickFs).toFixed(1)}" text-anchor="end" font-size="${tickFs}" font-weight="700" transform="rotate(-${rot} ${px.toFixed(1)} ${(mT + pH + 6 + tickFs).toFixed(1)})">${lbl}</text>`)
     } else {
-      g.push(`<text x="${px.toFixed(1)}" y="${mT + pH + 20}" text-anchor="middle" font-size="11" font-weight="700">${lbl}</text>`)
+      g.push(`<text x="${px.toFixed(1)}" y="${(mT + pH + 8 + tickFs).toFixed(1)}" text-anchor="middle" font-size="${tickFs}" font-weight="700">${lbl}</text>`)
     }
   })
   const yTicks = yLog ? logTicks(yLo, yHi) : niceTicks(yLo, yHi, 5)
@@ -402,20 +417,21 @@ function drawGroupsPanel(result: GroupResult, style: Partial<Style>, W: number, 
     const py = sy(tv)
     if (py < mT - 1 || py > mT + pH + 1) continue
     g.push(`<line x1="${mL - 6}" y1="${py.toFixed(1)}" x2="${mL}" y2="${py.toFixed(1)}" stroke="#000" stroke-width="2"/>`)
-    g.push(`<text x="${mL - 10}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" font-weight="700">${esc(fmtTick(tv, yLog))}</text>`)
+    g.push(`<text x="${mL - 10}" y="${(py + tickFs * 0.36).toFixed(1)}" text-anchor="end" font-size="${tickFs}" font-weight="700">${esc(fmtTick(tv, yLog))}</text>`)
   }
 
-  if (style.x_label) g.push(`<text x="${mL + pW / 2}" y="${H - 10}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(style.x_label)}</text>`)
-  if (style.y_label) g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${esc(style.y_label)}</text>`)
-  if (style.title) g.push(`<text x="${mL + pW / 2}" y="20" text-anchor="middle" font-size="14" font-weight="700">${esc(style.title)}</text>`)
+  if (style.x_label) g.push(`<text x="${mL + pW / 2}" y="${H - 10}" text-anchor="middle" font-size="${axisFs}" font-weight="700">${esc(style.x_label)}</text>`)
+  if (style.y_label) g.push(`<text x="${Math.max(14, axisFs + 5)}" y="${mT + pH / 2}" text-anchor="middle" font-size="${axisFs}" font-weight="700" transform="rotate(-90 ${Math.max(14, axisFs + 5)} ${mT + pH / 2})">${esc(style.y_label)}</text>`)
+  if (style.title) g.push(`<text x="${mL + pW / 2}" y="${Math.round(titleFs + 6)}" text-anchor="middle" font-size="${titleFs}" font-weight="700">${esc(style.title)}</text>`)
 
   const showLegend = style.legend === null || style.legend === undefined ? grouped : style.legend
   if (showLegend) {
+    const rowStep = Math.round(tickFs * 1.55)
     result.series.forEach((s, i) => {
       const color = perSeries[i]?.color || PALETTE[i % PALETTE.length]
-      const lx = mL + 14, ly = mT + 14 + i * 18
-      g.push(`<rect x="${lx - 5}" y="${ly - 9}" width="10" height="10" fill="${showPoints ? 'white' : color}" stroke="${color}" stroke-width="1.5"/>`)
-      g.push(`<text x="${lx + 10}" y="${ly}" font-size="11" font-weight="700">${esc(s.name)}</text>`)
+      const lx = mL + 14, ly = mT + tickFs + 4 + i * rowStep
+      g.push(`<rect x="${lx - 5}" y="${ly - tickFs * 0.78}" width="10" height="10" fill="${showPoints ? 'white' : color}" stroke="${color}" stroke-width="1.5"/>`)
+      g.push(`<text x="${lx + 10}" y="${ly}" font-size="${tickFs}" font-weight="700">${esc(s.name)}</text>`)
     })
   }
   return g.join('\n')
@@ -429,12 +445,14 @@ ${body}
 }
 
 export function renderXYToSvg(result: AnalysisResult, style: Partial<Style>): { svg: string; width: number; height: number } {
-  const W = 480, H = 380
+  const W = style.plot_width && style.plot_width > 0 ? Math.round(style.plot_width) : 480
+  const H = style.plot_height && style.plot_height > 0 ? Math.round(style.plot_height) : 380
   return { svg: wrapSvg(drawXYPanel(result, style, W, H), W, H), width: W, height: H }
 }
 
 export function renderGroupsToSvg(result: GroupResult, style: Partial<Style>): { svg: string; width: number; height: number } {
-  const W = 480, H = 380
+  const W = style.plot_width && style.plot_width > 0 ? Math.round(style.plot_width) : 480
+  const H = style.plot_height && style.plot_height > 0 ? Math.round(style.plot_height) : 380
   return { svg: wrapSvg(drawGroupsPanel(result, style, W, H), W, H), width: W, height: H }
 }
 

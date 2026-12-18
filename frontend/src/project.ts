@@ -34,6 +34,9 @@ export interface GraphStyle {
   lineWidth: number
   legend: 'auto' | 'show' | 'hide'
   showResiduals: boolean
+  plotWidth: number  // 0 = auto fit container, otherwise explicit px (320..960)
+  plotHeight: number // px (260..760)
+  fontSize: number   // base tick/legend font px (8..24); axis title = +2, title = +4
   series: SeriesStyle[] // by data set index
 }
 
@@ -49,6 +52,9 @@ export const defaultStyle = (): GraphStyle => ({
   lineWidth: 2,
   legend: 'auto',
   showResiduals: false,
+  plotWidth: 0,
+  plotHeight: 420,
+  fontSize: 13,
   series: [],
 })
 

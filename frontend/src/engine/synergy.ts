@@ -8,6 +8,8 @@ import { MODELS } from './models'
 export type BlankMode = 'row' | 'mean' | 'fixed' | 'none'
 export type SynergyInputMode = 'raw_viability' | 'viability_pct' | 'inhibition_pct'
 export type SynergyMethod = 'bliss' | 'hsa' | 'loewe' | 'zip'
+export type MatrixMode = 'synergy' | 'general'
+export type MatrixColorscale = 'viridis' | 'ylgnbu' | 'rdbu' | 'ylorrd' | 'blues' | 'plasma'
 
 export interface SynergyPlate {
   name: string
@@ -31,6 +33,14 @@ export interface SynergyState {
   inputMode: SynergyInputMode
   method: SynergyMethod
   isSample?: boolean
+  // General 2D Matrix / Heatmap / Contour mode fields (Expression, Primer Ct, Genetic Interaction, Cytokine, Buffer)
+  matrixMode?: MatrixMode
+  zLabel?: string
+  colorscale?: MatrixColorscale
+  reverseScale?: boolean
+  centerZero?: boolean
+  showValues?: boolean
+  defaultGeneralPlot?: 'heatmap2d' | 'contour' | 'surface3d'
 }
 
 export interface PlateComputed {
@@ -722,6 +732,9 @@ export interface SynergySvgLayoutOverride {
   cbLen?: number | null
   cbThickness?: number | null
   cbFontSize?: number | null
+  plotWidth?: number | null
+  plotHeight?: number | null
+  baseFontSize?: number | null
 }
 
 /** Pure TS vector SVG renderer for the 2D annotated Synergy Heatmap (for instant 300 dpi PNG/SVG/PDF export). */
@@ -733,10 +746,22 @@ export function renderSynergyToSvg(
   const R = res.rowDoses.length
   const C = res.colDoses.length
   const showSd = res.nReplicates > 1
-  const cell = showSd ? 60 : 52
-  const mL = 86, mR = 88, mT = 46, mB = 64
-  const pW = C * cell, pH = R * cell
-  const W = mL + pW + mR, H = mT + pH + mB
+  const fs = override?.baseFontSize ?? 12
+  const tickFs = Math.max(8, fs - 1)
+  const axisFs = fs + 1
+  const cellFs = Math.max(8, fs - (showSd ? 0.5 : 0))
+  const sdFs = Math.max(7, cellFs - 2.5)
+  const defCell = showSd ? 60 : 52
+  const mL = Math.round(66 + fs * 1.8)
+  const mR = Math.round(74 + fs * 1.4)
+  const mT = Math.round(32 + fs * 1.3)
+  const mB = Math.round(48 + fs * 1.5)
+  const W = override?.plotWidth && override.plotWidth > 0 ? Math.round(override.plotWidth) : mL + C * defCell + mR
+  const H = override?.plotHeight && override.plotHeight > 0 ? Math.round(override.plotHeight) : mT + R * defCell + mB
+  const pW = Math.max(80, W - mL - mR)
+  const pH = Math.max(80, H - mT - mB)
+  const cellW = pW / Math.max(1, C)
+  const cellH = pH / Math.max(1, R)
 
   const flat = res.synergy.flat().filter((v): v is number => v !== null)
   const vMin = flat.length ? Math.min(-10, ...flat) : -15
@@ -752,48 +777,49 @@ export function renderSynergyToSvg(
   const parts: string[] = []
 
   const titleText = st.title || `${st.drugRow} × ${st.drugCol}`
-  const titleSize = override?.titleFontSize ?? 15
+  const titleSize = override?.titleFontSize ?? (fs + 3)
   const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
-  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : 26
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : Math.round(titleSize + 10)
   parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="${titleSize}" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
 
   for (let r = 0; r < R; r++) {
     for (let c = 0; c < C; c++) {
       const v = res.synergy[r][c]
       const sd = res.synergySd[r][c]
-      const x = mL + c * cell, y = mT + r * cell
+      const x = mL + c * cellW, y = mT + r * cellH
       const bg = colorFor(v)
       const dark = v !== null && Math.abs(v / absMax) > 0.55
       const fg = dark ? '#ffffff' : '#1e293b'
-      parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${bg}"/>`)
+      parts.push(`<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${(cellW + 0.3).toFixed(2)}" height="${(cellH + 0.3).toFixed(2)}" fill="${bg}"/>`)
       if (v !== null) {
         if (showSd && sd !== null && sd > 0) {
-          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 - 2}" text-anchor="middle" font-size="11.5" font-weight="700" fill="${fg}">${v.toFixed(1)}</text>`)
-          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 + 12}" text-anchor="middle" font-size="9" fill="${fg}" opacity="0.88">±${sd.toFixed(1)}</text>`)
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 - 2).toFixed(1)}" text-anchor="middle" font-size="${cellFs}" font-weight="700" fill="${fg}">${v.toFixed(1)}</text>`)
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 + sdFs + 2).toFixed(1)}" text-anchor="middle" font-size="${sdFs}" fill="${fg}" opacity="0.88">±${sd.toFixed(1)}</text>`)
         } else {
-          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="${fg}">${v.toFixed(1)}</text>`)
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 + cellFs * 0.35).toFixed(1)}" text-anchor="middle" font-size="${cellFs}" font-weight="600" fill="${fg}">${v.toFixed(1)}</text>`)
         }
       }
     }
   }
 
   for (let r = 0; r < R; r++) {
-    const y = mT + r * cell + cell / 2
-    parts.push(`<line x1="${mL - 5}" y1="${y}" x2="${mL}" y2="${y}" stroke="#000" stroke-width="1.5"/>`)
-    parts.push(`<text x="${mL - 9}" y="${y + 4}" text-anchor="end" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.rowDoses[r]))}</text>`)
+    const y = mT + r * cellH + cellH / 2
+    parts.push(`<line x1="${mL - 5}" y1="${y.toFixed(1)}" x2="${mL}" y2="${y.toFixed(1)}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${mL - 9}" y="${(y + tickFs * 0.36).toFixed(1)}" text-anchor="end" font-size="${tickFs}" font-weight="600" fill="#0f172a">${esc(st.rowDoses[r] || String(res.rowDoses[r]))}</text>`)
   }
-  parts.push(`<text x="20" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a" transform="rotate(-90 20 ${mT + pH / 2})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
+  const yAxisX = Math.max(15, axisFs + 5)
+  parts.push(`<text x="${yAxisX}" y="${(mT + pH / 2).toFixed(1)}" text-anchor="middle" font-size="${axisFs}" font-weight="700" fill="#0f172a" transform="rotate(-90 ${yAxisX} ${(mT + pH / 2).toFixed(1)})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
 
   for (let c = 0; c < C; c++) {
-    const x = mL + c * cell + cell / 2
-    parts.push(`<line x1="${x}" y1="${mT + pH}" x2="${x}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.5"/>`)
-    parts.push(`<text x="${x}" y="${mT + pH + 19}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.colDoses[c]))}</text>`)
+    const x = mL + c * cellW + cellW / 2
+    parts.push(`<line x1="${x.toFixed(1)}" y1="${mT + pH}" x2="${x.toFixed(1)}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${x.toFixed(1)}" y="${(mT + pH + 7 + tickFs).toFixed(1)}" text-anchor="middle" font-size="${tickFs}" font-weight="600" fill="#0f172a">${esc(st.colDoses[c] || String(res.colDoses[c]))}</text>`)
   }
-  parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
+  parts.push(`<text x="${(mL + pW / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="${axisFs}" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
 
   const cbW = override?.cbThickness ?? 16
-  const cbTickFs = override?.cbFontSize ?? 10.5
-  const cbTitleFs = (override?.cbFontSize ?? 10.5) + 1
+  const cbTickFs = override?.cbFontSize ?? Math.max(8, fs - 1.5)
+  const cbTitleFs = cbTickFs + 1
   const cbH = override?.cbLen ? Math.max(60, Math.min(pH, pH * override.cbLen)) : pH
   const cbX = override?.cbPos ? Math.max(8, Math.min(W - cbW - 48, override.cbPos.x * W)) : mL + pW + 12
   const cbCenterY = override?.cbPos ? Math.max(cbH / 2 + 8, Math.min(H - cbH / 2 - 8, (1 - override.cbPos.y) * H)) : mT + pH / 2
@@ -811,7 +837,7 @@ export function renderSynergyToSvg(
     parts.push(`<line x1="${(cbX + cbW).toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(cbX + cbW + 4).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#000" stroke-width="1.2"/>`)
     parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + cbTickFs * 0.36).toFixed(1)}" font-size="${cbTickFs}" font-weight="600" fill="#0f172a">${val.toFixed(0)}</text>`)
   }
-  const cbLabelX = Math.min(W - 12, cbX + cbW + 42)
+  const cbLabelX = Math.min(W - 10, cbX + cbW + 34 + cbTickFs)
   parts.push(`<text x="${cbLabelX.toFixed(1)}" y="${cbCenterY.toFixed(1)}" text-anchor="middle" font-size="${cbTitleFs}" font-weight="700" fill="#0f172a" transform="rotate(-90 ${cbLabelX.toFixed(1)} ${cbCenterY.toFixed(1)})">Synergy Score (%)</text>`)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
@@ -830,55 +856,68 @@ export function renderViabilityToSvg(
   const R = res.rowDoses.length
   const C = res.colDoses.length
   const showSd = res.nReplicates > 1
-  const cell = showSd ? 60 : 52
-  const mL = 86, mR = 80, mT = 46, mB = 64
-  const pW = C * cell, pH = R * cell
-  const W = mL + pW + mR, H = mT + pH + mB
+  const fs = override?.baseFontSize ?? 12
+  const tickFs = Math.max(8, fs - 1)
+  const axisFs = fs + 1
+  const cellFs = Math.max(8, fs - (showSd ? 0.5 : 0))
+  const sdFs = Math.max(7, cellFs - 2.5)
+  const defCell = showSd ? 60 : 52
+  const mL = Math.round(66 + fs * 1.8)
+  const mR = Math.round(66 + fs * 1.4)
+  const mT = Math.round(32 + fs * 1.3)
+  const mB = Math.round(48 + fs * 1.5)
+  const W = override?.plotWidth && override.plotWidth > 0 ? Math.round(override.plotWidth) : mL + C * defCell + mR
+  const H = override?.plotHeight && override.plotHeight > 0 ? Math.round(override.plotHeight) : mT + R * defCell + mB
+  const pW = Math.max(80, W - mL - mR)
+  const pH = Math.max(80, H - mT - mB)
+  const cellW = pW / Math.max(1, C)
+  const cellH = pH / Math.max(1, R)
 
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const parts: string[] = []
   const titleText = `${st.title || 'Dose–response'} — %${showSd ? ` (n=${res.nReplicates})` : ''}`
-  const titleSize = override?.titleFontSize ?? 15
+  const titleSize = override?.titleFontSize ?? (fs + 3)
   const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
-  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : 26
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : Math.round(titleSize + 10)
   parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="${titleSize}" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
 
   for (let r = 0; r < R; r++) {
     for (let c = 0; c < C; c++) {
       const v = res.viabilityPct[r][c]
       const sd = res.viabilitySd[r][c]
-      const x = mL + c * cell, y = mT + r * cell
+      const x = mL + c * cellW, y = mT + r * cellH
       const bg = v === null ? '#eeeeee' : sampleColorscale(VIAB_COLOR_STOPS, v / 100)
       const fg = v !== null && v > 55 ? '#ffffff' : '#0f172a'
-      parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${bg}"/>`)
+      parts.push(`<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${(cellW + 0.3).toFixed(2)}" height="${(cellH + 0.3).toFixed(2)}" fill="${bg}"/>`)
       if (v !== null) {
         if (showSd && sd !== null && sd > 0) {
-          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 - 2}" text-anchor="middle" font-size="11.5" font-weight="700" fill="${fg}">${v.toFixed(1)}</text>`)
-          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 + 12}" text-anchor="middle" font-size="9" fill="${fg}" opacity="0.88">±${sd.toFixed(1)}</text>`)
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 - 2).toFixed(1)}" text-anchor="middle" font-size="${cellFs}" font-weight="700" fill="${fg}">${v.toFixed(1)}</text>`)
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 + sdFs + 2).toFixed(1)}" text-anchor="middle" font-size="${sdFs}" fill="${fg}" opacity="0.88">±${sd.toFixed(1)}</text>`)
         } else {
-          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="${fg}">${v.toFixed(1)}</text>`)
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 + cellFs * 0.35).toFixed(1)}" text-anchor="middle" font-size="${cellFs}" font-weight="600" fill="${fg}">${v.toFixed(1)}</text>`)
         }
       }
     }
   }
 
   for (let r = 0; r < R; r++) {
-    const y = mT + r * cell + cell / 2
-    parts.push(`<line x1="${mL - 5}" y1="${y}" x2="${mL}" y2="${y}" stroke="#000" stroke-width="1.5"/>`)
-    parts.push(`<text x="${mL - 9}" y="${y + 4}" text-anchor="end" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.rowDoses[r]))}</text>`)
+    const y = mT + r * cellH + cellH / 2
+    parts.push(`<line x1="${mL - 5}" y1="${y.toFixed(1)}" x2="${mL}" y2="${y.toFixed(1)}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${mL - 9}" y="${(y + tickFs * 0.36).toFixed(1)}" text-anchor="end" font-size="${tickFs}" font-weight="600" fill="#0f172a">${esc(st.rowDoses[r] || String(res.rowDoses[r]))}</text>`)
   }
-  parts.push(`<text x="20" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a" transform="rotate(-90 20 ${mT + pH / 2})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
+  const yAxisX = Math.max(15, axisFs + 5)
+  parts.push(`<text x="${yAxisX}" y="${(mT + pH / 2).toFixed(1)}" text-anchor="middle" font-size="${axisFs}" font-weight="700" fill="#0f172a" transform="rotate(-90 ${yAxisX} ${(mT + pH / 2).toFixed(1)})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
 
   for (let c = 0; c < C; c++) {
-    const x = mL + c * cell + cell / 2
-    parts.push(`<line x1="${x}" y1="${mT + pH}" x2="${x}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.5"/>`)
-    parts.push(`<text x="${x}" y="${mT + pH + 19}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.colDoses[c]))}</text>`)
+    const x = mL + c * cellW + cellW / 2
+    parts.push(`<line x1="${x.toFixed(1)}" y1="${mT + pH}" x2="${x.toFixed(1)}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${x.toFixed(1)}" y="${(mT + pH + 7 + tickFs).toFixed(1)}" text-anchor="middle" font-size="${tickFs}" font-weight="600" fill="#0f172a">${esc(st.colDoses[c] || String(res.colDoses[c]))}</text>`)
   }
-  parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
+  parts.push(`<text x="${(mL + pW / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="${axisFs}" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
 
   const cbW = override?.cbThickness ?? 16
-  const cbTickFs = override?.cbFontSize ?? 10.5
-  const cbTitleFs = (override?.cbFontSize ?? 10.5) + 1
+  const cbTickFs = override?.cbFontSize ?? Math.max(8, fs - 1.5)
+  const cbTitleFs = cbTickFs + 1
   const cbH = override?.cbLen ? Math.max(60, Math.min(pH, pH * override.cbLen)) : pH
   const cbX = override?.cbPos ? Math.max(8, Math.min(W - cbW - 38, override.cbPos.x * W)) : mL + pW + 12
   const cbCenterY = override?.cbPos ? Math.max(cbH / 2 + 16, Math.min(H - cbH / 2 - 8, (1 - override.cbPos.y) * H)) : mT + pH / 2
@@ -1236,9 +1275,17 @@ export function renderSliceToSvg(
   title: string,
   override?: SynergySvgLayoutOverride,
 ): { svg: string; width: number; height: number } {
-  const W = 540, H = 400
-  const mL = 68, mR = 24, mT = 40, mB = 56
-  const pW = W - mL - mR, pH = H - mT - mB
+  const fs = override?.baseFontSize ?? 12
+  const tickFs = Math.max(8, fs - 1)
+  const axisFs = fs + 1
+  const titleSize = override?.titleFontSize ?? (fs + 2.5)
+  const W = override?.plotWidth && override.plotWidth > 0 ? Math.round(override.plotWidth) : 540
+  const H = override?.plotHeight && override.plotHeight > 0 ? Math.round(override.plotHeight) : 400
+  const mL = Math.round(52 + fs * 1.5)
+  const mR = 24
+  const mT = Math.round(28 + titleSize * 1.1)
+  const mB = Math.round(40 + fs * 1.5)
+  const pW = Math.max(80, W - mL - mR), pH = Math.max(80, H - mT - mB)
   const xLo = Math.min(...slice.xPlot) - 0.18
   const xHi = Math.max(...slice.xPlot) + 0.18
   const yLo = 0, yHi = 112
@@ -1285,26 +1332,29 @@ export function renderSliceToSvg(
   slice.xPlot.forEach((xv, i) => {
     const px = sx(xv)
     g.push(`<line x1="${px.toFixed(1)}" y1="${mT + pH}" x2="${px.toFixed(1)}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.8"/>`)
-    g.push(`<text x="${px.toFixed(1)}" y="${mT + pH + 19}" text-anchor="middle" font-size="11" font-weight="700">${esc(slice.doseLabels[i] || String(slice.doses[i]))}</text>`)
+    g.push(`<text x="${px.toFixed(1)}" y="${(mT + pH + 7 + tickFs).toFixed(1)}" text-anchor="middle" font-size="${tickFs}" font-weight="700">${esc(slice.doseLabels[i] || String(slice.doses[i]))}</text>`)
   })
   for (const yt of [0, 20, 40, 60, 80, 100]) {
     const py = sy(yt)
     g.push(`<line x1="${mL - 5}" y1="${py.toFixed(1)}" x2="${mL}" y2="${py.toFixed(1)}" stroke="#000" stroke-width="1.8"/>`)
-    g.push(`<text x="${mL - 9}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="11" font-weight="700">${yt}</text>`)
+    g.push(`<text x="${mL - 9}" y="${(py + tickFs * 0.36).toFixed(1)}" text-anchor="end" font-size="${tickFs}" font-weight="700">${yt}</text>`)
   }
 
   // Labels & legend
-  g.push(`<text x="${mL + pW / 2}" y="${H - 12}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(slice.varyingDrug)} Concentration${slice.varyingUnit ? ` (${esc(slice.varyingUnit)})` : ''}</text>`)
-  g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${slice.normalizeToZero ? 'Relative (%)' : '%'}</text>`)
-  const titleSize = override?.titleFontSize ?? 14
+  g.push(`<text x="${mL + pW / 2}" y="${H - 12}" text-anchor="middle" font-size="${axisFs}" font-weight="700">${esc(slice.varyingDrug)} Concentration${slice.varyingUnit ? ` (${esc(slice.varyingUnit)})` : ''}</text>`)
+  const yAxisX = Math.max(15, axisFs + 5)
+  g.push(`<text x="${yAxisX}" y="${mT + pH / 2}" text-anchor="middle" font-size="${axisFs}" font-weight="700" transform="rotate(-90 ${yAxisX} ${mT + pH / 2})">${slice.normalizeToZero ? 'Relative (%)' : '%'}</text>`)
   const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
-  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : 22
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : Math.round(titleSize + 8)
   g.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="${titleSize}" font-weight="700">${esc(title)}</text>`)
 
-  const lx = mL + pW - 190, ly = mT + 14
-  g.push(`<rect x="${lx - 10}" y="${ly - 12}" width="194" height="46" fill="white" fill-opacity="0.9" stroke="#cbd5e1" rx="4"/>`)
-  g.push(`<line x1="${lx}" y1="${ly}" x2="${lx + 18}" y2="${ly}" stroke="#000" stroke-width="2"/><circle cx="${lx + 9}" cy="${ly}" r="3.5" fill="#000"/><text x="${lx + 24}" y="${ly + 4}" font-size="11" font-weight="700">${esc(slice.ctrl.name)}</text>`)
-  g.push(`<line x1="${lx}" y1="${ly + 20}" x2="${lx + 18}" y2="${ly + 20}" stroke="#E41A1C" stroke-width="2"/><rect x="${lx + 5.5}" y="${ly + 16.5}" width="7" height="7" fill="#E41A1C"/><text x="${lx + 24}" y="${ly + 24}" font-size="11" font-weight="700">${esc(slice.combo.name)}</text>`)
+  const legW = Math.max(185, Math.round(Math.max(slice.ctrl.name.length, slice.combo.name.length) * tickFs * 0.62 + 44))
+  const legH = Math.round(tickFs * 3.8 + 8)
+  const lx = mL + pW - legW + 8, ly = mT + tickFs + 6
+  g.push(`<rect x="${lx - 10}" y="${mT + 4}" width="${legW}" height="${legH}" fill="white" fill-opacity="0.9" stroke="#cbd5e1" rx="4"/>`)
+  g.push(`<line x1="${lx}" y1="${ly}" x2="${lx + 18}" y2="${ly}" stroke="#000" stroke-width="2"/><circle cx="${lx + 9}" cy="${ly}" r="3.5" fill="#000"/><text x="${lx + 24}" y="${(ly + tickFs * 0.36).toFixed(1)}" font-size="${tickFs}" font-weight="700">${esc(slice.ctrl.name)}</text>`)
+  const ly2 = ly + Math.round(tickFs * 1.75)
+  g.push(`<line x1="${lx}" y1="${ly2}" x2="${lx + 18}" y2="${ly2}" stroke="#E41A1C" stroke-width="2"/><rect x="${lx + 5.5}" y="${ly2 - 3.5}" width="7" height="7" fill="#E41A1C"/><text x="${lx + 24}" y="${(ly2 + tickFs * 0.36).toFixed(1)}" font-size="${tickFs}" font-weight="700">${esc(slice.combo.name)}</text>`)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
 <rect width="100%" height="100%" fill="white"/>
@@ -1312,4 +1362,399 @@ ${g.join('\n')}
 </svg>`
   return { svg, width: W, height: H }
 }
+
+// ------------------------------------------------------------------ General 2D Matrix / Heatmap / Contour Engine
+// Covers: Expression Contour, Primer Matrix (Ct), Genetic Interaction (log2FC), Cytokine Matrix, Buffer Screening.
+
+export const MATRIX_COLORSCALE_STOPS: Record<MatrixColorscale, [number, [number, number, number]][]> = {
+  viridis: [
+    [0, [68, 1, 84]],
+    [0.25, [59, 82, 139]],
+    [0.5, [33, 145, 140]],
+    [0.75, [94, 201, 98]],
+    [1, [253, 231, 37]],
+  ],
+  ylgnbu: VIAB_COLOR_STOPS,
+  rdbu: SYN_COLOR_STOPS,
+  ylorrd: [
+    [0, [255, 255, 204]],
+    [0.25, [254, 217, 118]],
+    [0.5, [253, 141, 60]],
+    [0.75, [227, 26, 28]],
+    [1, [128, 0, 38]],
+  ],
+  blues: [
+    [0, [247, 251, 255]],
+    [0.25, [198, 219, 239]],
+    [0.5, [107, 174, 214]],
+    [0.75, [33, 113, 181]],
+    [1, [8, 48, 107]],
+  ],
+  plasma: [
+    [0, [13, 8, 135]],
+    [0.25, [126, 3, 168]],
+    [0.5, [204, 71, 120]],
+    [0.75, [248, 149, 64]],
+    [1, [240, 249, 33]],
+  ],
+}
+
+export function getPlotlyMatrixColorscale(scale: MatrixColorscale, reverse = false): [number, string][] {
+  const base = MATRIX_COLORSCALE_STOPS[scale] ?? MATRIX_COLORSCALE_STOPS.viridis
+  const stops = reverse
+    ? base.map(([t, rgb]) => [1 - t, rgb] as [number, [number, number, number]]).reverse()
+    : base
+  return stops.map(([t, [r, g, b]]) => [t, `rgb(${r},${g},${b})`])
+}
+
+export interface GeneralMatrixResult {
+  nReplicates: number
+  rowLabels: string[]
+  colLabels: string[]
+  values: (number | null)[][]
+  sd: (number | null)[][]
+  activeBlankSub: (number | null)[][]
+  meanVal: number | null
+  minCell: { value: number; rowLabel: string; colLabel: string } | null
+  maxCell: { value: number; rowLabel: string; colLabel: string } | null
+  validCount: number
+}
+
+export function computeGeneralMatrix(st: SynergyState): GeneralMatrixResult {
+  const R = st.rowDoses.length
+  const C = st.colDoses.length
+  const rowLabels = st.rowDoses.map((s, i) => (s.trim() ? s.trim() : `R${i + 1}`))
+  const colLabels = st.colDoses.map((s, i) => (s.trim() ? s.trim() : `C${i + 1}`))
+  const plates = st.plates.length ? st.plates : [{ name: 'Rep 1', raw: [], blanks: [] }]
+  const fixedBlank = num(st.fixedBlank) ?? 0
+
+  const perPlateSub: (number | null)[][][] = plates.map((pl) => {
+    const ex = new Set(pl.excluded ?? [])
+    const bVals = pl.blanks.map(num)
+    const validB = bVals.filter((v): v is number => v !== null)
+    const meanB = validB.length ? validB.reduce((a, b) => a + b, 0) / validB.length : 0
+    return Array.from({ length: R }, (_, r) => {
+      const b = st.blankMode === 'row' ? (bVals[r] ?? meanB)
+        : st.blankMode === 'mean' ? meanB
+          : st.blankMode === 'fixed' ? fixedBlank
+            : 0
+      return Array.from({ length: C }, (_, c) => {
+        if (ex.has(`${r}:${c}`)) return null
+        const v = num(pl.raw[r]?.[c])
+        return v === null ? null : cleanNum(v - b)
+      })
+    })
+  })
+
+  const activeIdx = Math.min(Math.max(0, st.activePlate), perPlateSub.length - 1)
+  const { meanM: values, sdM: sd } = meanSdMatrices(perPlateSub, R, C)
+
+  const flat: number[] = []
+  let minCell: GeneralMatrixResult['minCell'] = null
+  let maxCell: GeneralMatrixResult['maxCell'] = null
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      const v = values[r][c]
+      if (v === null) continue
+      flat.push(v)
+      if (!minCell || v < minCell.value) minCell = { value: v, rowLabel: rowLabels[r], colLabel: colLabels[c] }
+      if (!maxCell || v > maxCell.value) maxCell = { value: v, rowLabel: rowLabels[r], colLabel: colLabels[c] }
+    }
+  }
+  const meanVal = flat.length ? cleanNum(flat.reduce((a, b) => a + b, 0) / flat.length) : null
+
+  return {
+    nReplicates: plates.length,
+    rowLabels,
+    colLabels,
+    values,
+    sd,
+    activeBlankSub: perPlateSub[activeIdx],
+    meanVal,
+    minCell,
+    maxCell,
+    validCount: flat.length,
+  }
+}
+
+function rgbLuminance(rgbStr: string): number {
+  const m = rgbStr.match(/rgb\((\d+),(\d+),(\d+)\)/)
+  if (!m) return 0.5
+  return (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255
+}
+
+/** Pure TS vector SVG renderer for General 2D Matrix Heatmaps (supports any text/numeric labels & 6 colorscales). */
+export function renderGeneralMatrixToSvg(
+  st: SynergyState,
+  res: GeneralMatrixResult,
+  override?: SynergySvgLayoutOverride,
+  zMinOpt?: number,
+  zMaxOpt?: number,
+): { svg: string; width: number; height: number } {
+  const R = res.rowLabels.length
+  const C = res.colLabels.length
+  const showSd = res.nReplicates > 1
+  const showVals = st.showValues !== false
+  const fs = override?.baseFontSize ?? 12
+  const tickFs = Math.max(8, fs - 1)
+  const axisFs = fs + 1
+  const cellFs = Math.max(8, fs - (showSd ? 0.5 : 0))
+  const sdFs = Math.max(7, cellFs - 2.5)
+  const maxRowChars = Math.max(3, ...res.rowLabels.map((l) => l.length))
+  const defCell = showSd ? 60 : 54
+  const mL = Math.round(48 + Math.min(72, maxRowChars * tickFs * 0.62) + axisFs)
+  const mR = Math.round(74 + fs * 1.4)
+  const mT = Math.round(32 + fs * 1.3)
+  const mB = Math.round(48 + fs * 1.5)
+  const W = override?.plotWidth && override.plotWidth > 0 ? Math.round(override.plotWidth) : mL + C * defCell + mR
+  const H = override?.plotHeight && override.plotHeight > 0 ? Math.round(override.plotHeight) : mT + R * defCell + mB
+  const pW = Math.max(80, W - mL - mR)
+  const pH = Math.max(80, H - mT - mB)
+  const cellW = pW / Math.max(1, C)
+  const cellH = pH / Math.max(1, R)
+
+  const flat = res.values.flat().filter((v): v is number => v !== null)
+  const dataMin = flat.length ? Math.min(...flat) : 0
+  const dataMax = flat.length ? Math.max(...flat) : 1
+  const scaleKey: MatrixColorscale = st.colorscale ?? 'viridis'
+  const rev = !!st.reverseScale
+  const centerZero = !!st.centerZero
+  let zLo = zMinOpt ?? dataMin
+  let zHi = zMaxOpt ?? dataMax
+  if (centerZero && zMinOpt === undefined && zMaxOpt === undefined) {
+    const absM = Math.max(Math.abs(dataMin), Math.abs(dataMax), 1e-6)
+    zLo = -absM
+    zHi = absM
+  }
+  if (zHi <= zLo) zHi = zLo + 1
+
+  const baseStops = MATRIX_COLORSCALE_STOPS[scaleKey] ?? MATRIX_COLORSCALE_STOPS.viridis
+  const stops = rev
+    ? baseStops.map(([t, rgb]) => [1 - t, rgb] as [number, [number, number, number]]).reverse()
+    : baseStops
+
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const fmtCell = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2))
+  const parts: string[] = []
+
+  const titleText = st.title || `${st.drugRow} × ${st.drugCol}`
+  const titleSize = override?.titleFontSize ?? (fs + 3)
+  const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + titleSize * 0.8)) : Math.round(titleSize + 10)
+  parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="${titleSize}" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
+
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      const v = res.values[r][c]
+      const sd = res.sd[r][c]
+      const x = mL + c * cellW, y = mT + r * cellH
+      const tNorm = v === null ? 0.5 : (v - zLo) / (zHi - zLo)
+      const bg = v === null ? '#eeeeee' : sampleColorscale(stops, tNorm)
+      const fg = v !== null && rgbLuminance(bg) < 0.52 ? '#ffffff' : '#0f172a'
+      parts.push(`<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${(cellW + 0.3).toFixed(2)}" height="${(cellH + 0.3).toFixed(2)}" fill="${bg}"/>`)
+      if (v !== null && showVals) {
+        if (showSd && sd !== null && sd > 0) {
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 - 2).toFixed(1)}" text-anchor="middle" font-size="${cellFs}" font-weight="700" fill="${fg}">${fmtCell(v)}</text>`)
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 + sdFs + 2).toFixed(1)}" text-anchor="middle" font-size="${sdFs}" fill="${fg}" opacity="0.88">±${fmtCell(sd)}</text>`)
+        } else {
+          parts.push(`<text x="${(x + cellW / 2).toFixed(1)}" y="${(y + cellH / 2 + cellFs * 0.35).toFixed(1)}" text-anchor="middle" font-size="${cellFs}" font-weight="600" fill="${fg}">${fmtCell(v)}</text>`)
+        }
+      }
+    }
+  }
+
+  for (let r = 0; r < R; r++) {
+    const y = mT + r * cellH + cellH / 2
+    parts.push(`<line x1="${mL - 5}" y1="${y.toFixed(1)}" x2="${mL}" y2="${y.toFixed(1)}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${mL - 9}" y="${(y + tickFs * 0.36).toFixed(1)}" text-anchor="end" font-size="${tickFs}" font-weight="600" fill="#0f172a">${esc(res.rowLabels[r])}</text>`)
+  }
+  const yAxisX = Math.max(15, axisFs + 5)
+  parts.push(`<text x="${yAxisX}" y="${(mT + pH / 2).toFixed(1)}" text-anchor="middle" font-size="${axisFs}" font-weight="700" fill="#0f172a" transform="rotate(-90 ${yAxisX} ${(mT + pH / 2).toFixed(1)})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
+
+  for (let c = 0; c < C; c++) {
+    const x = mL + c * cellW + cellW / 2
+    parts.push(`<line x1="${x.toFixed(1)}" y1="${mT + pH}" x2="${x.toFixed(1)}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${x.toFixed(1)}" y="${(mT + pH + 7 + tickFs).toFixed(1)}" text-anchor="middle" font-size="${tickFs}" font-weight="600" fill="#0f172a">${esc(res.colLabels[c])}</text>`)
+  }
+  parts.push(`<text x="${(mL + pW / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="${axisFs}" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
+
+  // Colorbar
+  const cbW = override?.cbThickness ?? 16
+  const cbTickFs = override?.cbFontSize ?? Math.max(8, fs - 1.5)
+  const cbTitleFs = cbTickFs + 1
+  const cbH = override?.cbLen ? Math.max(60, Math.min(pH, pH * override.cbLen)) : pH
+  const cbX = override?.cbPos ? Math.max(8, Math.min(W - cbW - 48, override.cbPos.x * W)) : mL + pW + 12
+  const cbCenterY = override?.cbPos ? Math.max(cbH / 2 + 8, Math.min(H - cbH / 2 - 8, (1 - override.cbPos.y) * H)) : mT + pH / 2
+  const cbY = cbCenterY - cbH / 2
+  const gradStops = [...stops].reverse().map(([t, [r, g, b]]) =>
+    `<stop offset="${((1 - t) * 100).toFixed(1)}%" stop-color="rgb(${r},${g},${b})"/>`,
+  ).join('\n')
+  parts.push(`<defs><linearGradient id="genGrad" x1="0" y1="0" x2="0" y2="1">${gradStops}</linearGradient></defs>`)
+  parts.push(`<rect x="${cbX.toFixed(1)}" y="${cbY.toFixed(1)}" width="${cbW}" height="${cbH.toFixed(1)}" fill="url(#genGrad)" stroke="#cbd5e1" stroke-width="0.8"/>`)
+  for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+    const val = zHi - frac * (zHi - zLo)
+    const ty = cbY + frac * cbH
+    parts.push(`<line x1="${(cbX + cbW).toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(cbX + cbW + 4).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#000" stroke-width="1.2"/>`)
+    parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + cbTickFs * 0.36).toFixed(1)}" font-size="${cbTickFs}" font-weight="600" fill="#0f172a">${Number(val.toPrecision(3))}</text>`)
+  }
+  const cbLabelX = Math.min(W - 10, cbX + cbW + 34 + cbTickFs)
+  parts.push(`<text x="${cbLabelX.toFixed(1)}" y="${cbCenterY.toFixed(1)}" text-anchor="middle" font-size="${cbTitleFs}" font-weight="700" fill="#0f172a" transform="rotate(-90 ${cbLabelX.toFixed(1)} ${cbCenterY.toFixed(1)})">${esc(st.zLabel || 'Value')}</text>`)
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
+<rect width="100%" height="100%" fill="white"/>
+${parts.join('\n')}
+</svg>`
+  return { svg, width: W, height: H }
+}
+
+// ------------------------------------------------------------------ General Matrix Synthetic Examples
+/** 1. Expression Contour Heatmap (Protein Engineering: IPTG conc vs Temperature -> soluble expression) */
+export function sampleExpressionContourState(): SynergyState {
+  const temps = ['16', '20', '25', '30', '34', '37']
+  const iptg = ['0.05', '0.1', '0.25', '0.5', '1.0', '2.0']
+  const raw = [
+    ['28', '42', '58', '66', '61', '50'],
+    ['39', '62', '85', '94', '84', '68'],
+    ['44', '71', '98', '100', '88', '70'],
+    ['35', '56', '78', '82', '69', '52'],
+    ['22', '34', '47', '51', '41', '30'],
+    ['12', '19', '25', '27', '21', '15'],
+  ]
+  return {
+    title: 'Soluble Protein Expression (IPTG × Temperature)',
+    drugRow: 'Temperature',
+    rowUnit: '°C',
+    drugCol: 'IPTG',
+    colUnit: 'mM',
+    rowDoses: temps,
+    colDoses: iptg,
+    plates: [{ name: 'Rep 1', raw, blanks: temps.map(() => '') }],
+    activePlate: 0,
+    blankMode: 'none',
+    fixedBlank: '0',
+    inputMode: 'raw_viability',
+    method: 'bliss',
+    matrixMode: 'general',
+    zLabel: 'Expression (%)',
+    colorscale: 'viridis',
+    reverseScale: false,
+    centerZero: false,
+    showValues: true,
+    defaultGeneralPlot: 'contour',
+    isSample: true,
+  }
+}
+
+/** 2. Primer Matrix Heatmap (qPCR Optimization: Forward vs Reverse Primer -> Ct, lower is better) */
+export function samplePrimerMatrixState(): SynergyState {
+  const fwd = ['50', '100', '200', '300', '400', '600']
+  const rev = ['50', '100', '200', '300', '400', '600']
+  const raw = [
+    ['26.8', '25.1', '24.2', '23.9', '24.1', '24.7'],
+    ['25.3', '23.4', '22.1', '21.8', '22.0', '22.6'],
+    ['24.4', '22.2', '20.5', '20.1', '20.4', '21.1'],
+    ['24.1', '21.9', '20.2', '19.7', '20.0', '20.8'],
+    ['24.3', '22.1', '20.6', '20.2', '20.5', '21.4'],
+    ['25.0', '22.9', '21.4', '21.0', '21.5', '22.5'],
+  ]
+  return {
+    title: 'qPCR Primer Concentration Matrix (Lower Ct = Optimal)',
+    drugRow: 'Forward Primer',
+    rowUnit: 'nM',
+    drugCol: 'Reverse Primer',
+    colUnit: 'nM',
+    rowDoses: fwd,
+    colDoses: rev,
+    plates: [{ name: 'Rep 1', raw, blanks: fwd.map(() => '') }],
+    activePlate: 0,
+    blankMode: 'none',
+    fixedBlank: '0',
+    inputMode: 'raw_viability',
+    method: 'bliss',
+    matrixMode: 'general',
+    zLabel: 'Ct Value',
+    colorscale: 'ylgnbu',
+    reverseScale: true,
+    centerZero: false,
+    showValues: true,
+    defaultGeneralPlot: 'heatmap2d',
+    isSample: true,
+  }
+}
+
+/** 3. Genetic Interaction Heatmap (Functional Genomics: Gene A KO × Gene B KO -> GI score log2 FC, text labels) */
+export function sampleGeneticInteractionState(): SynergyState {
+  const genesA = ['WT', 'ΔGeneA1', 'ΔGeneA2', 'ΔGeneA3', 'ΔGeneA4', 'ΔGeneA5']
+  const genesB = ['WT', 'ΔGeneB1', 'ΔGeneB2', 'ΔGeneB3', 'ΔGeneB4', 'ΔGeneB5']
+  const raw = [
+    ['0.00', '-0.12', '0.08', '-0.05', '0.11', '-0.09'],
+    ['-0.08', '-2.45', '-1.82', '0.15', '0.42', '-0.31'],
+    ['0.05', '-1.74', '-0.22', '1.65', '0.88', '-0.14'],
+    ['-0.11', '0.24', '1.52', '-0.18', '-2.10', '-1.35'],
+    ['0.09', '0.51', '0.79', '-1.96', '0.12', '1.28'],
+    ['-0.04', '-0.28', '-0.19', '-1.42', '1.15', '-0.07'],
+  ]
+  return {
+    title: 'Genetic Interaction Screen (Double Knockout GI Score)',
+    drugRow: 'Gene A KO',
+    rowUnit: '',
+    drugCol: 'Gene B KO',
+    colUnit: '',
+    rowDoses: genesA,
+    colDoses: genesB,
+    plates: [{ name: 'Rep 1', raw, blanks: genesA.map(() => '') }],
+    activePlate: 0,
+    blankMode: 'none',
+    fixedBlank: '0',
+    inputMode: 'raw_viability',
+    method: 'bliss',
+    matrixMode: 'general',
+    zLabel: 'GI Score (log2 FC)',
+    colorscale: 'rdbu',
+    reverseScale: false,
+    centerZero: true,
+    showValues: true,
+    defaultGeneralPlot: 'heatmap2d',
+    isSample: true,
+  }
+}
+
+/** 4. Buffer Screening Heatmap (Biochemistry / Enzymology: Buffer pH × NaCl conc -> Relative Activity %) */
+export function sampleBufferScreeningState(): SynergyState {
+  const phs = ['pH 5.5', 'pH 6.0', 'pH 6.5', 'pH 7.0', 'pH 7.5', 'pH 8.0', 'pH 8.5']
+  const salts = ['0', '50', '100', '150', '250', '500']
+  const raw = [
+    ['18', '25', '31', '29', '22', '14'],
+    ['36', '48', '57', '54', '41', '26'],
+    ['58', '74', '86', '82', '66', '43'],
+    ['72', '89', '100', '96', '79', '54'],
+    ['65', '81', '92', '88', '71', '48'],
+    ['44', '58', '66', '62', '49', '31'],
+    ['21', '29', '35', '33', '24', '15'],
+  ]
+  return {
+    title: 'Enzyme Buffer Screening (pH × NaCl)',
+    drugRow: 'Buffer pH',
+    rowUnit: '',
+    drugCol: 'NaCl',
+    colUnit: 'mM',
+    rowDoses: phs,
+    colDoses: salts,
+    plates: [{ name: 'Rep 1', raw, blanks: phs.map(() => '') }],
+    activePlate: 0,
+    blankMode: 'none',
+    fixedBlank: '0',
+    inputMode: 'raw_viability',
+    method: 'bliss',
+    matrixMode: 'general',
+    zLabel: 'Relative Activity (%)',
+    colorscale: 'ylorrd',
+    reverseScale: false,
+    centerZero: false,
+    showValues: true,
+    defaultGeneralPlot: 'contour',
+    isSample: true,
+  }
+}
+
 

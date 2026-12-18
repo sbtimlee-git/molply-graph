@@ -20,9 +20,9 @@ function hexA(hex: string, a: number) {
 }
 
 /** Prism look: thick black axis lines, outward ticks, no grid, bold titles. */
-function prismAxis(title: string, scale: 'linear' | 'log', minS = '', maxS = '', lw = 2): Partial<Plotly.LayoutAxis> {
+function prismAxis(title: string, scale: 'linear' | 'log', minS = '', maxS = '', lw = 2, fs = 13): Partial<Plotly.LayoutAxis> {
   const axis: Record<string, unknown> = {
-    title: { text: `<b>${title}</b>`, font: { size: 15, family: FONT } },
+    title: { text: `<b>${title}</b>`, font: { size: fs + 2, family: FONT } },
     type: scale,
     showline: true,
     linewidth: lw,
@@ -31,7 +31,7 @@ function prismAxis(title: string, scale: 'linear' | 'log', minS = '', maxS = '',
     tickwidth: lw,
     ticklen: 6,
     tickcolor: '#000',
-    tickfont: { size: 13, family: FONT, color: '#000' },
+    tickfont: { size: fs, family: FONT, color: '#000' },
     showgrid: false,
     zeroline: false,
     mirror: false,
@@ -47,11 +47,16 @@ function prismAxis(title: string, scale: 'linear' | 'log', minS = '', maxS = '',
   return axis as Partial<Plotly.LayoutAxis>
 }
 
-function usePlot(data: Plotly.Data[], layout: Partial<Plotly.Layout>) {
+function usePlot(data: Plotly.Data[], layout: Partial<Plotly.Layout>, plotWidth?: number, plotHeight?: number) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (ref.current) Plotly.react(ref.current, data, layout, { displaylogo: false, responsive: true })
-  }, [data, layout])
+    const el = ref.current
+    if (el) {
+      void Plotly.react(el, data, layout, { displaylogo: false, responsive: !plotWidth }).then(() => {
+        if (ref.current === el) Plotly.Plots.resize(el)
+      })
+    }
+  }, [data, layout, plotWidth, plotHeight])
   useEffect(() => {
     const el = ref.current
     return () => {
@@ -62,6 +67,10 @@ function usePlot(data: Plotly.Data[], layout: Partial<Plotly.Layout>) {
 }
 
 export function GraphView({ result, band, title, xLabel, yLabel, style }: Props) {
+  const fs = style.fontSize || 13
+  const plotW = style.plotWidth > 0 ? style.plotWidth : undefined
+  const plotH = style.plotHeight || 420
+
   const data = useMemo(() => {
     const traces: Plotly.Data[] = []
     result?.series.forEach((s, i) => {
@@ -128,23 +137,36 @@ export function GraphView({ result, band, title, xLabel, yLabel, style }: Props)
   const showLegend = style.legend === 'auto' ? (result?.series.length ?? 0) > 1 : style.legend === 'show'
   const layout = useMemo<Partial<Plotly.Layout>>(
     () => ({
-      title: title ? { text: `<b>${title}</b>`, font: { size: 17, family: FONT } } : undefined,
-      xaxis: prismAxis(xLabel, style.xScale, style.xMin, style.xMax, style.lineWidth),
-      yaxis: prismAxis(yLabel, style.yScale, style.yMin, style.yMax, style.lineWidth),
-      font: { family: FONT, color: '#000' },
+      width: plotW,
+      height: plotH,
+      title: title ? { text: `<b>${title}</b>`, font: { size: fs + 4, family: FONT } } : undefined,
+      xaxis: prismAxis(xLabel, style.xScale, style.xMin, style.xMax, style.lineWidth, fs),
+      yaxis: prismAxis(yLabel, style.yScale, style.yMin, style.yMax, style.lineWidth, fs),
+      font: { family: FONT, color: '#000', size: fs },
       paper_bgcolor: '#fff',
       plot_bgcolor: '#fff',
       showlegend: showLegend,
-      legend: { font: { size: 13, family: FONT }, bgcolor: 'rgba(0,0,0,0)', x: 1.02, y: 1, traceorder: 'normal' },
-      margin: { l: 70, r: 20, t: title ? 50 : 20, b: 60 },
+      legend: { font: { size: fs, family: FONT }, bgcolor: 'rgba(0,0,0,0)', x: 1.02, y: 1, traceorder: 'normal' },
+      margin: {
+        l: Math.round(52 + fs * 1.5),
+        r: 20,
+        t: title ? Math.round(30 + fs * 1.6) : 20,
+        b: Math.round(42 + fs * 1.5),
+      },
     }),
-    [title, xLabel, yLabel, style, showLegend],
+    [title, xLabel, yLabel, style, showLegend, fs, plotW, plotH],
   )
 
-  const ref = usePlot(data, layout)
+  const ref = usePlot(data, layout, plotW, plotH)
   return (
     <>
-      <div ref={ref} className="plot" />
+      <div className="plot-stage">
+        <div
+          ref={ref}
+          className="plot"
+          style={{ width: plotW ? `${plotW}px` : '100%', height: `${plotH}px`, flexShrink: 0 }}
+        />
+      </div>
       {style.showResiduals && <ResidualPlot result={result} style={style} xLabel={xLabel} />}
     </>
   )
@@ -153,6 +175,8 @@ export function GraphView({ result, band, title, xLabel, yLabel, style }: Props)
 /** Residuals (Y − fitted Y) vs X — a quick check for systematic misfit. */
 function ResidualPlot({ result, style, xLabel }: { result: AnalysisResult | null; style: GraphStyle; xLabel: string }) {
   const fitted = result?.series.some((s) => s.fit) ?? false
+  const fs = style.fontSize || 13
+  const plotW = style.plotWidth > 0 ? style.plotWidth : undefined
   const data = useMemo(() => {
     const traces: Plotly.Data[] = []
     result?.series.forEach((s, i) => {
@@ -167,21 +191,25 @@ function ResidualPlot({ result, style, xLabel }: { result: AnalysisResult | null
   }, [result, style])
   const layout = useMemo<Partial<Plotly.Layout>>(
     () => ({
-      xaxis: prismAxis(xLabel, style.xScale, style.xMin, style.xMax, style.lineWidth),
-      yaxis: { ...prismAxis('Residual', 'linear', '', '', style.lineWidth), zeroline: true, zerolinecolor: '#888', zerolinewidth: 1 },
-      font: { family: FONT, color: '#000' },
+      width: plotW,
+      height: 220,
+      xaxis: prismAxis(xLabel, style.xScale, style.xMin, style.xMax, style.lineWidth, fs),
+      yaxis: { ...prismAxis('Residual', 'linear', '', '', style.lineWidth, fs), zeroline: true, zerolinecolor: '#888', zerolinewidth: 1 },
+      font: { family: FONT, color: '#000', size: fs },
       showlegend: false,
-      margin: { l: 70, r: 20, t: 10, b: 55 },
+      margin: { l: Math.round(52 + fs * 1.5), r: 20, t: 10, b: Math.round(38 + fs * 1.4) },
       paper_bgcolor: '#fff',
       plot_bgcolor: '#fff',
     }),
-    [xLabel, style],
+    [xLabel, style, fs, plotW],
   )
-  const ref = usePlot(data, layout)
+  const ref = usePlot(data, layout, plotW, 220)
   return (
     <div className="residuals">
       <h3>Residuals {fitted ? '' : <small>(choose a fit model)</small>}</h3>
-      <div ref={ref} className="plot residual-plot" />
+      <div className="plot-stage">
+        <div ref={ref} className="plot residual-plot" style={{ width: plotW ? `${plotW}px` : '100%', height: '220px', flexShrink: 0 }} />
+      </div>
     </div>
   )
 }

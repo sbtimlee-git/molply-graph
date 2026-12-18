@@ -9,6 +9,7 @@ const MESSAGES = {
   navEditor: { kr: 'Table', en: 'Table' },
   navLayout: { kr: 'Layout', en: 'Layout' },
   navSynergy: { kr: 'Matrix', en: 'Matrix' },
+  navScatter: { kr: 'Scatter', en: 'Scatter' },
   file: { kr: '파일', en: 'File' },
   newTable: { kr: '새 테이블', en: 'New table' },
   sampleEllipsis: { kr: '샘플…', en: 'Sample…' },
@@ -149,6 +150,17 @@ const MESSAGES = {
   resetElementPos: { kr: '편집 초기화', en: 'Reset style' },
   peakPosSynergy: { kr: '평균 시너지 최대', en: 'Max Avg Synergy' },
   maxIc50Shift: { kr: '최대 IC50 shift', en: 'Max IC50 shift' },
+  graphWidth: { kr: '가로', en: 'Width' },
+  graphHeight: { kr: '세로', en: 'Height' },
+  fontSize: { kr: '글씨 크기', en: 'Font size' },
+  autoSize: { kr: '자동', en: 'Auto' },
+  dropSubScatter: {
+    kr: 'Scatter 모드: Volcano Plot 또는 FACS Dot Plot CSV/XLSX 데이터를 바로 불러옵니다',
+    en: 'Scatter mode: imports CSV/XLSX directly into Volcano Plot or FACS Dot Plot',
+  },
+  matrixMode: { kr: '매트릭스 유형', en: 'Matrix Mode' },
+  synergyMode: { kr: 'Synergy', en: 'Synergy' },
+  generalMatrixMode: { kr: 'General Heatmap', en: 'General Heatmap' },
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

@@ -24,6 +24,9 @@ export function BarGraph({ result, title, xLabel, yLabel, style, showPoints, xRo
   const ref = useRef<HTMLDivElement>(null)
   const grouped = result?.table_type === 'grouped'
   const lw = style.lineWidth
+  const fs = style.fontSize || 13
+  const plotW = style.plotWidth > 0 ? style.plotWidth : undefined
+  const plotH = style.plotHeight || 420
 
   const data = useMemo(() => {
     const traces: Plotly.Data[] = []
@@ -85,11 +88,11 @@ export function BarGraph({ result, title, xLabel, yLabel, style, showPoints, xRo
         y: result.brackets.map((b) => b.y + b.tick * 0.2),
         text: result.brackets.map((b) => b.label),
         mode: 'text', textposition: 'top center', showlegend: false, hoverinfo: 'skip',
-        textfont: { family: FONT, size: result.brackets.map((b) => (b.label === 'ns' ? 12 : 16)), color: '#000' },
+        textfont: { family: FONT, size: result.brackets.map((b) => (b.label === 'ns' ? Math.max(8, fs - 1) : fs + 3)), color: '#000' },
       })
     }
     return traces
-  }, [result, style, showPoints, grouped, lw])
+  }, [result, style, showPoints, grouped, lw, fs])
 
   const layout = useMemo<Partial<Plotly.Layout>>(() => {
     const ys: number[] = []
@@ -108,14 +111,16 @@ export function BarGraph({ result, title, xLabel, yLabel, style, showPoints, xRo
     const n = result?.ticks.x.length ?? 1
     const axisBase = {
       showline: true, linewidth: lw, linecolor: '#000', ticks: 'outside' as const, tickwidth: lw, ticklen: 6,
-      tickcolor: '#000', tickfont: { size: 13, family: FONT, color: '#000' }, showgrid: false, zeroline: false,
+      tickcolor: '#000', tickfont: { size: fs, family: FONT, color: '#000' }, showgrid: false, zeroline: false,
     }
     const showLegend = style.legend === 'auto' ? grouped : style.legend === 'show'
     return {
-      title: title ? { text: `<b>${title}</b>`, font: { size: 17, family: FONT } } : undefined,
+      width: plotW,
+      height: plotH,
+      title: title ? { text: `<b>${title}</b>`, font: { size: fs + 4, family: FONT } } : undefined,
       xaxis: {
         ...axisBase,
-        title: { text: xLabel ? `<b>${xLabel}</b>` : '', font: { size: 15, family: FONT } },
+        title: { text: xLabel ? `<b>${xLabel}</b>` : '', font: { size: fs + 2, family: FONT } },
         tickvals: result?.ticks.x ?? [],
         ticktext: result?.ticks.labels ?? [],
         tickangle: -xRotation,
@@ -123,30 +128,48 @@ export function BarGraph({ result, title, xLabel, yLabel, style, showPoints, xRo
       },
       yaxis: {
         ...axisBase,
-        title: { text: `<b>${yLabel}</b>`, font: { size: 15, family: FONT } },
+        title: { text: `<b>${yLabel}</b>`, font: { size: fs + 2, family: FONT } },
         type: log ? 'log' : 'linear',
         ...(log ? {} : { range: [yMin ?? bottom, yMax ?? top] }),
       },
       barmode: 'overlay',
-      font: { family: FONT, color: '#000' },
+      font: { family: FONT, color: '#000', size: fs },
       paper_bgcolor: '#fff',
       plot_bgcolor: '#fff',
       showlegend: showLegend,
-      legend: { font: { size: 13, family: FONT }, bgcolor: 'rgba(0,0,0,0)', x: 1.02, y: 1, traceorder: 'normal' },
-      margin: { l: 70, r: 20, t: title ? 50 : 20, b: 60 + (xRotation ? 30 : 0) },
+      legend: { font: { size: fs, family: FONT }, bgcolor: 'rgba(0,0,0,0)', x: 1.02, y: 1, traceorder: 'normal' },
+      margin: {
+        l: Math.round(52 + fs * 1.5),
+        r: 20,
+        t: title ? Math.round(30 + fs * 1.6) : 20,
+        b: Math.round(42 + fs * 1.5 + (xRotation ? 30 : 0)),
+      },
     }
-  }, [result, title, xLabel, yLabel, style, showPoints, xRotation, grouped, lw])
+  }, [result, title, xLabel, yLabel, style, showPoints, xRotation, grouped, lw, fs, plotW, plotH])
 
   useEffect(() => {
-    if (ref.current) Plotly.react(ref.current, data, layout, { displaylogo: false, responsive: true })
-  }, [data, layout])
+    const el = ref.current
+    if (el) {
+      void Plotly.react(el, data, layout, { displaylogo: false, responsive: !plotW }).then(() => {
+        if (ref.current === el) Plotly.Plots.resize(el)
+      })
+    }
+  }, [data, layout, plotW, plotH])
   useEffect(() => {
     const el = ref.current
     return () => {
       if (el) Plotly.purge(el)
     }
   }, [])
-  return <div ref={ref} className="plot" />
+  return (
+    <div className="plot-stage">
+      <div
+        ref={ref}
+        className="plot"
+        style={{ width: plotW ? `${plotW}px` : '100%', height: `${plotH}px`, flexShrink: 0 }}
+      />
+    </div>
+  )
 }
 
 function hexA(hex: string, a: number) {

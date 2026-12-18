@@ -7,6 +7,8 @@ import { detectGroupOutliers, type OutlierSensitivity, type OutlierSuspect } fro
 import { handleGridKeyNav } from '../utils/gridNav'
 import { useI18n } from '../i18n'
 
+const IS_DEV = import.meta.env.VITE_EDITION === 'dev'
+
 interface Props {
   project: Project
   onChange: (p: Project) => void
@@ -44,7 +46,7 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
   )
 
   const suspects = useMemo<OutlierSuspect[]>(() => {
-    if (!scanOutliers || p.format !== 'replicates') return []
+    if (!IS_DEV || !scanOutliers || p.format !== 'replicates') return []
     const ex = new Set(p.excluded)
     const out: OutlierSuspect[] = []
     if (column) {
@@ -255,7 +257,7 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
           ))}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-          {p.format === 'replicates' && (
+          {IS_DEV && p.format === 'replicates' && (
             <button
               type="button"
               className={`outlier-btn ${scanOutliers ? 'active' : ''}`}
@@ -310,7 +312,7 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
         </div>
       </div>
 
-      {scanOutliers && (
+      {IS_DEV && scanOutliers && (
         <div className="outlier-bar">
           <div className="outlier-bar-top">
             <strong>

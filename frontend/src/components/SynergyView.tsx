@@ -3,20 +3,25 @@ import Plotly from 'plotly.js-dist-min'
 import type { ExportFormat } from '../api'
 import { copyPngBlobToClipboard, copySvgToClipboard, exportSvgAs } from '../engine/export'
 import {
-  blankSynergyState, computeSliceDoseResponse, computeSynergy, findBestPositiveSynergySlice,
-  findBestSlice, importSynergyFile, parsePastedSynergyBlock, renderSliceToSvg,
-  renderSynergyToSvg, renderViabilityToSvg, sampleSynergyTriplicateState, upsampleBicubic,
-  type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate,
-  type SynergyState, type SynergySvgLayoutOverride,
+  blankSynergyState, computeGeneralMatrix, computeSliceDoseResponse, computeSynergy,
+  findBestPositiveSynergySlice, findBestSlice, getPlotlyMatrixColorscale, importSynergyFile,
+  parsePastedSynergyBlock, renderGeneralMatrixToSvg, renderSliceToSvg, renderSynergyToSvg,
+  renderViabilityToSvg, sampleBufferScreeningState, sampleExpressionContourState,
+  sampleGeneticInteractionState, samplePrimerMatrixState, sampleSynergyTriplicateState,
+  upsampleBicubic, type BlankMode, type MatrixColorscale, type MatrixMode,
+  type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
+  type SynergySvgLayoutOverride,
 } from '../engine/synergy'
 import {
   detectGroupOutliers, detectSpatialPlateOutliers,
   type OutlierSensitivity, type OutlierSuspect,
 } from '../engine/outliers'
+import { GraphSizeBar } from './GraphSizeBar'
 import { handleGridKeyNav } from '../utils/gridNav'
 import { useI18n } from '../i18n'
 import type { ViewExportActions } from '../viewActions'
 
+const IS_DEV = import.meta.env.VITE_EDITION === 'dev'
 const BASE_3D_EYE = { x: 1.55, y: 1.55, z: 1.05 }
 
 const DEFAULT_3D = {
@@ -75,7 +80,7 @@ interface Props {
 }
 
 type StepTab = 'raw' | 'blank' | 'viab' | 'syn'
-type PlotMode = 'heatmap2d' | 'surface3d' | 'viab2d' | 'slice'
+type PlotMode = 'heatmap2d' | 'contour' | 'surface3d' | 'viab2d' | 'slice'
 
 function fmt(v: number | null, dec = 2): string {
   if (v === null || !Number.isFinite(v)) return '—'
@@ -88,6 +93,7 @@ export function SynergyView({
   state, onChange, onDownload, onError, onImportFile, onPasteBlock, actionsRef, sidebarOpen = true,
 }: Props) {
   const { t, lang } = useI18n()
+  const isGeneral = IS_DEV && state.matrixMode === 'general'
   const [step, setStep] = useState<StepTab>('raw')
   const [plotMode, setPlotMode] = useState<PlotMode>('heatmap2d')
   const [nRows, setNRows] = useState(state.rowDoses.length)
@@ -97,10 +103,16 @@ export function SynergyView({
   const [scanOutliers, setScanOutliers] = useState(false)
   const [sensitivity, setSensitivity] = useState<OutlierSensitivity>('standard')
   const [platesOpen, setPlatesOpen] = useState(true)
-  const [examplesOpen, setExamplesOpen] = useState(true)
+  const [examplesOpen, setExamplesOpen] = useState(false)
 
-  // 3D Surface controls (smooth bicubic + independent X/Y/Z axis scaling)
+  // Global graph dimensions & font size (applies to preview & exported SVG/PNG/PDF + clipboard copy)
+  const [plotWidth, setPlotWidth] = useState(0) // 0 = auto fit container
+  const [plotHeight, setPlotHeight] = useState(470)
+  const [baseFontSize, setBaseFontSize] = useState(12)
+
+  // 3D Surface & Contour controls (smooth bicubic + independent X/Y/Z axis scaling)
   const [smooth3d, setSmooth3d] = useState(true)
+  const [smoothContour, setSmoothContour] = useState(true)
   const [scaleX, setScaleX] = useState(1.2)
   const [scaleY, setScaleY] = useState(1.2)
   const [scaleZ, setScaleZ] = useState(0.7)
@@ -154,6 +166,15 @@ export function SynergyView({
     setSelectedEl(null)
   }, [plotMode])
 
+  useEffect(() => {
+    if (isGeneral) {
+      if (plotMode === 'viab2d' || plotMode === 'slice') setPlotMode('heatmap2d')
+      if (step === 'viab' || step === 'syn') setStep('raw')
+    } else if (plotMode === 'contour') {
+      setPlotMode('heatmap2d')
+    }
+  }, [isGeneral, plotMode, step])
+
   const activeIdx = Math.min(Math.max(0, state.activePlate), Math.max(0, state.plates.length - 1))
   const activePlate: SynergyPlate = state.plates[activeIdx] ?? { name: 'Rep 1', raw: [], blanks: [] }
   const effectiveState = useMemo<SynergyState>(
@@ -165,10 +186,11 @@ export function SynergyView({
     [effectiveState.plates],
   )
   const result = useMemo(() => computeSynergy(effectiveState), [effectiveState])
-  const multiRep = aggMode === 'average' && result.nReplicates > 1
+  const generalRes = useMemo(() => (isGeneral ? computeGeneralMatrix(effectiveState) : null), [isGeneral, effectiveState])
+  const multiRep = aggMode === 'average' && (isGeneral ? (generalRes?.nReplicates ?? 1) : result.nReplicates) > 1
 
   const synSuspects = useMemo<OutlierSuspect[]>(() => {
-    if (!scanOutliers || !hasData) return []
+    if (!IS_DEV || !scanOutliers || !hasData || isGeneral) return []
     const allRes = aggMode === 'single' ? computeSynergy(state) : result
     const R = state.rowDoses.length
     const C = state.colDoses.length
@@ -299,38 +321,51 @@ export function SynergyView({
     return () => ro.disconnect()
   }, [measureHandles])
 
-  /** Read the current effective layout values of Title and Colorbar (using static defaults). */
+  /** Read the current effective layout values of Title and Colorbar. */
   const getCurrentElementCoords = useCallback(() => {
     const c = customLayoutsRef.current[plotMode] ?? {}
+    const fsTitle = baseFontSize + 3
+    const fsCb = Math.max(8, baseFontSize - 1)
     if (plotMode === 'surface3d') {
       return {
         titlePos: c.titlePos ?? { x: DEFAULT_3D.titleX, y: DEFAULT_3D.titleY },
-        titleFontSize: c.titleFontSize ?? DEFAULT_3D.titleFontSize,
+        titleFontSize: c.titleFontSize ?? fsTitle,
         cbPos: c.cbPos ?? { x: DEFAULT_3D.cbX, y: DEFAULT_3D.cbY },
         cbLen: c.cbLen ?? DEFAULT_3D.cbLen,
         cbThickness: c.cbThickness ?? DEFAULT_3D.cbThickness,
-        cbFontSize: c.cbFontSize ?? DEFAULT_3D.cbFontSize,
+        cbFontSize: c.cbFontSize ?? fsCb,
       }
     }
     if (plotMode === 'slice') {
       return {
         titlePos: c.titlePos ?? { x: DEFAULT_SLICE_TITLE.titleX, y: DEFAULT_SLICE_TITLE.titleY },
-        titleFontSize: c.titleFontSize ?? DEFAULT_SLICE_TITLE.titleFontSize,
+        titleFontSize: c.titleFontSize ?? (baseFontSize + 2.5),
         cbPos: { x: DEFAULT_2D.cbX, y: DEFAULT_2D.cbY },
         cbLen: DEFAULT_2D.cbLen,
         cbThickness: DEFAULT_2D.cbThickness,
-        cbFontSize: DEFAULT_2D.cbFontSize,
+        cbFontSize: fsCb,
       }
     }
     return {
       titlePos: c.titlePos ?? { x: DEFAULT_2D.titleX, y: DEFAULT_2D.titleY },
-      titleFontSize: c.titleFontSize ?? DEFAULT_2D.titleFontSize,
+      titleFontSize: c.titleFontSize ?? fsTitle,
       cbPos: c.cbPos ?? { x: DEFAULT_2D.cbX, y: DEFAULT_2D.cbY },
       cbLen: c.cbLen ?? DEFAULT_2D.cbLen,
       cbThickness: c.cbThickness ?? DEFAULT_2D.cbThickness,
-      cbFontSize: c.cbFontSize ?? DEFAULT_2D.cbFontSize,
+      cbFontSize: c.cbFontSize ?? fsCb,
     }
-  }, [plotMode])
+  }, [plotMode, baseFontSize])
+
+  useEffect(() => {
+    if (!hasData || !plotRef.current) return
+    const id = requestAnimationFrame(() => {
+      if (plotRef.current) {
+        Plotly.Plots.resize(plotRef.current)
+        requestAnimationFrame(measureHandles)
+      }
+    })
+    return () => cancelAnimationFrame(id)
+  }, [plotWidth, plotHeight, hasData, measureHandles])
 
   const getPlotSizeInfo = () => {
     const el = plotRef.current as (HTMLDivElement & {
@@ -581,7 +616,7 @@ export function SynergyView({
     setLayoutResetTick((n) => n + 1)
   }
 
-  // Render Plotly 2D Heatmap, Smooth 3D Surface, % Heatmap, or Slice Dose-Response Curve
+  // Render Plotly 2D Heatmap, Contour, Smooth 3D Surface, % Heatmap, or Slice Dose-Response Curve
   useEffect(() => {
     const el = plotRef.current
     if (!el) return
@@ -592,6 +627,211 @@ export function SynergyView({
       setHandleBoxes({ title: null, colorbar: null })
       return
     }
+    const fs = baseFontSize || 12
+    const plotW = plotWidth > 0 ? plotWidth : undefined
+    const plotH = plotHeight || 470
+    const custom = customLayoutsRef.current[plotMode] ?? {}
+    const titleFsDefault = fs + 3
+    const cbFsDefault = Math.max(8, fs - 1)
+    const axisTitleFont = { size: fs + 1.5, family: 'Arial, Helvetica, sans-serif', color: '#0f172a' }
+    const axisTickFont = { size: fs, family: 'Arial, Helvetica, sans-serif', color: '#0f172a' }
+    const mL2d = Math.round(56 + fs * 1.6)
+    const mT2d = Math.round(32 + fs * 1.4)
+    const mB2d = Math.round(44 + fs * 1.5)
+
+    // ---- General 2D Matrix / Heatmap / Contour / 3D Surface Mode ----
+    if (isGeneral && generalRes) {
+      const xLabels = generalRes.colLabels
+      const yLabels = generalRes.rowLabels
+      const xIdx = xLabels.map((_, i) => i)
+      const yIdx = yLabels.map((_, i) => i)
+      const z = generalRes.values.map((row) => row.map((v) => v ?? NaN))
+      const flat = z.flat().filter(Number.isFinite)
+      const dataMin = flat.length ? Math.min(...flat) : 0
+      const dataMax = flat.length ? Math.max(...flat) : 1
+      const zLoUser = zMinStr.trim() !== '' && Number.isFinite(Number(zMinStr)) ? Number(zMinStr) : undefined
+      const zHiUser = zMaxStr.trim() !== '' && Number.isFinite(Number(zMaxStr)) ? Number(zMaxStr) : undefined
+      let zLo = zLoUser ?? dataMin
+      let zHi = zHiUser ?? dataMax
+      if (state.centerZero && zLoUser === undefined && zHiUser === undefined) {
+        const absM = Math.max(Math.abs(dataMin), Math.abs(dataMax), 1e-6)
+        zLo = -absM
+        zHi = absM
+      }
+      if (zHi <= zLo) zHi = zLo + 1
+
+      const scaleKey: MatrixColorscale = state.colorscale ?? 'viridis'
+      const cscale = getPlotlyMatrixColorscale(scaleKey, !!state.reverseScale)
+      const zLabel = state.zLabel?.trim() || 'Value'
+      const cbFs = custom.cbFontSize ?? cbFsDefault
+
+      if (plotMode === 'surface3d') {
+        const surf = smooth3d ? upsampleBicubic(z, 8) : { x: xIdx, y: yIdx, z }
+        const activeCam = (camera3dRef.current ?? { eye: BASE_3D_EYE }) as Record<string, unknown>
+        void Plotly.react(el, [{
+          type: 'surface',
+          x: surf.x,
+          y: surf.y,
+          z: surf.z,
+          colorscale: cscale,
+          cmin: zLo,
+          cmax: zHi,
+          lighting: { ambient: 0.65, diffuse: 0.75, specular: 0.2, roughness: 0.65 },
+          contours: { z: { show: true, usecolormap: true, highlightcolor: '#475569', project: { z: true } } },
+          colorbar: {
+            title: { text: zLabel, side: 'right', font: { size: cbFs + 1, color: '#0f172a' } },
+            thickness: custom.cbThickness ?? DEFAULT_3D.cbThickness,
+            len: custom.cbLen ?? DEFAULT_3D.cbLen,
+            lenmode: 'fraction',
+            y: custom.cbPos?.y ?? DEFAULT_3D.cbY,
+            yanchor: 'middle',
+            x: custom.cbPos?.x ?? DEFAULT_3D.cbX,
+            xanchor: 'left',
+            xpad: 2,
+            tickfont: { size: cbFs, color: '#0f172a' },
+          },
+        } as unknown as Plotly.Data], {
+          width: plotW,
+          height: plotH,
+          title: {
+            text: state.title || `${state.drugRow} × ${state.drugCol}`,
+            font: { size: custom.titleFontSize ?? titleFsDefault, color: '#0f172a' },
+            xref: 'container', yref: 'container',
+            x: custom.titlePos?.x ?? DEFAULT_3D.titleX, xanchor: 'center',
+            y: custom.titlePos?.y ?? DEFAULT_3D.titleY, yanchor: 'top',
+          },
+          uirevision: 'synergy-3d-cam',
+          scene: {
+            domain: { x: [0.06, 0.84], y: [0.02, 0.92] },
+            aspectmode: 'manual',
+            aspectratio: { x: scaleX, y: scaleY, z: scaleZ },
+            xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}`, font: { size: fs + 1 } }, tickfont: { size: Math.max(9, fs - 1) }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+            yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}`, font: { size: fs + 1 } }, tickfont: { size: Math.max(9, fs - 1) }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels },
+            zaxis: { title: { text: zLabel, font: { size: fs + 1 } }, tickfont: { size: Math.max(9, fs - 1) }, ...(zLoUser !== undefined || zHiUser !== undefined ? { range: [zLo, zHi] } : {}) },
+            camera: activeCam,
+          },
+          margin: { l: 10, r: 8, t: 24, b: 4 },
+          paper_bgcolor: '#ffffff',
+        }, { responsive: !plotW, displaylogo: false, scrollZoom: true }).then(() => requestAnimationFrame(measureHandles))
+
+        const gd = el as unknown as {
+          on?: (ev: string, fn: (d: Record<string, unknown>) => void) => void
+          _fullLayout?: { scene?: { _scene?: { getCamera?: () => Record<string, unknown> } } }
+        }
+        gd.on?.('plotly_relayout', (evData) => {
+          const cam = (evData['scene.camera'] as Record<string, unknown> | undefined)
+            ?? gd._fullLayout?.scene?._scene?.getCamera?.()
+          if (cam) camera3dRef.current = cam
+        })
+        return
+      }
+
+      if (plotMode === 'contour') {
+        const surf = smoothContour ? upsampleBicubic(z, 6) : { x: xIdx, y: yIdx, z }
+        void Plotly.react(el, [{
+          type: 'contour',
+          z: surf.z,
+          x: surf.x,
+          y: surf.y,
+          colorscale: cscale,
+          zmin: zLo,
+          zmax: zHi,
+          contours: {
+            coloring: 'heatmap',
+            showlabels: true,
+            labelfont: { size: Math.max(9, fs - 1.5), color: '#ffffff', family: 'Arial, sans-serif' },
+          },
+          line: { smoothing: 0.85, color: 'rgba(255,255,255,0.45)', width: 1 },
+          colorbar: {
+            title: { text: zLabel, font: { size: cbFs + 1, color: '#0f172a' } },
+            tickfont: { size: cbFs, color: '#0f172a' },
+            thickness: custom.cbThickness ?? DEFAULT_2D.cbThickness,
+            len: custom.cbLen ?? DEFAULT_2D.cbLen,
+            lenmode: 'fraction',
+            x: custom.cbPos?.x ?? DEFAULT_2D.cbX,
+            xanchor: 'left',
+            xpad: 4,
+            y: custom.cbPos?.y ?? DEFAULT_2D.cbY,
+            yanchor: 'middle',
+          },
+          hovertemplate: `${zLabel}: %{z:.2f}<extra></extra>`,
+        } as unknown as Plotly.Data], {
+          width: plotW,
+          height: plotH,
+          title: {
+            text: state.title || `${state.drugRow} × ${state.drugCol}`,
+            font: { size: custom.titleFontSize ?? titleFsDefault, color: '#0f172a' },
+            xref: 'container', yref: 'container',
+            x: custom.titlePos?.x ?? DEFAULT_2D.titleX, xanchor: 'center',
+            y: custom.titlePos?.y ?? DEFAULT_2D.titleY, yanchor: 'top',
+          },
+          xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}`, font: axisTitleFont, standoff: 10 }, tickfont: axisTickFont, automargin: true, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+          yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}`, font: axisTitleFont, standoff: 12 }, tickfont: axisTickFont, automargin: true, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
+          margin: { l: mL2d + 16, r: 24, t: mT2d, b: mB2d },
+          paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
+        }, { responsive: !plotW, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
+        return
+      }
+
+      // General 2D Annotated Heatmap
+      const showVals = state.showValues !== false
+      const fmtCell = (v: number) => (Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2))
+      const annotations: Partial<Plotly.Annotations>[] = []
+      if (showVals) {
+        z.forEach((row, r) => row.forEach((v, c) => {
+          if (!Number.isFinite(v)) return
+          const sd = generalRes.sd[r][c]
+          const normT = (v - zLo) / (zHi - zLo || 1)
+          const darkText = scaleKey === 'rdbu'
+            ? Math.abs(normT - 0.5) < 0.28
+            : scaleKey === 'viridis' || scaleKey === 'plasma'
+              ? (state.reverseScale ? normT < 0.45 : normT > 0.58)
+              : (state.reverseScale ? normT > 0.48 : normT < 0.52)
+          const text = multiRep && sd !== null && sd > 0 ? `<b>${fmtCell(v)}</b><br><sub>±${fmtCell(sd)}</sub>` : fmtCell(v)
+          annotations.push({
+            x: c, y: r, text, showarrow: false,
+            font: { size: Math.max(8, fs - (multiRep ? 1.5 : 0.5)), color: darkText ? '#0f172a' : '#ffffff', family: 'Arial, sans-serif' },
+          })
+        }))
+      }
+      void Plotly.react(el, [{
+        type: 'heatmap', z, x: xIdx, y: yIdx,
+        colorscale: cscale, zmin: zLo, zmax: zHi,
+        ...(state.centerZero ? { zmid: 0 } : {}),
+        colorbar: {
+          title: { text: zLabel, font: { size: cbFs + 1, color: '#0f172a' } },
+          tickfont: { size: cbFs, color: '#0f172a' },
+          thickness: custom.cbThickness ?? DEFAULT_2D.cbThickness,
+          len: custom.cbLen ?? DEFAULT_2D.cbLen,
+          lenmode: 'fraction',
+          x: custom.cbPos?.x ?? DEFAULT_2D.cbX,
+          xanchor: 'left',
+          xpad: 4,
+          y: custom.cbPos?.y ?? DEFAULT_2D.cbY,
+          yanchor: 'middle',
+        },
+        hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>${zLabel}: %{z:.3g}<extra></extra>`,
+        customdata: yLabels.map((yl) => xLabels.map((xl) => [yl, xl])),
+      } as unknown as Plotly.Data], {
+        width: plotW,
+        height: plotH,
+        title: {
+          text: state.title || `${state.drugRow} × ${state.drugCol}`,
+          font: { size: custom.titleFontSize ?? titleFsDefault, color: '#0f172a' },
+          xref: 'container', yref: 'container',
+          x: custom.titlePos?.x ?? DEFAULT_2D.titleX, xanchor: 'center',
+          y: custom.titlePos?.y ?? DEFAULT_2D.titleY, yanchor: 'top',
+        },
+        xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}`, font: axisTitleFont, standoff: 10 }, tickfont: axisTickFont, automargin: true, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+        yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}`, font: axisTitleFont, standoff: 12 }, tickfont: axisTickFont, automargin: true, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
+        annotations,
+        margin: { l: mL2d + 16, r: 24, t: mT2d, b: mB2d },
+        paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
+      }, { responsive: !plotW, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
+      return
+    }
+
+    // ---- Synergy Mode ----
     const xLabels = state.colDoses.map((d, i) => d || String(result.colDoses[i]))
     const yLabels = state.rowDoses.map((d, i) => d || String(result.rowDoses[i]))
     const xIdx = xLabels.map((_, i) => i)
@@ -599,7 +839,6 @@ export function SynergyView({
     const synColorscale: [number, string][] = [
       [0, '#08306b'], [0.25, '#4292c6'], [0.5, '#f7f7f7'], [0.75, '#ef6548'], [1, '#67001f'],
     ]
-    const custom = customLayoutsRef.current[plotMode] ?? {}
 
     if (plotMode === 'slice' && sliceData) {
       const makeErr = (ser: typeof sliceData.ctrl) => {
@@ -637,27 +876,31 @@ export function SynergyView({
       })
 
       void Plotly.react(el, traces, {
+        width: plotW,
+        height: plotH,
         title: {
           text: sliceTitle,
-          font: { size: custom.titleFontSize ?? DEFAULT_SLICE_TITLE.titleFontSize, color: '#0f172a' },
+          font: { size: custom.titleFontSize ?? (fs + 2.5), color: '#0f172a' },
           xref: 'container', yref: 'container',
           x: custom.titlePos?.x ?? DEFAULT_SLICE_TITLE.titleX, xanchor: 'center',
           y: custom.titlePos?.y ?? DEFAULT_SLICE_TITLE.titleY, yanchor: 'top',
         },
         xaxis: {
-          title: { text: `${sliceData.varyingDrug} Concentration${sliceData.varyingUnit ? ` (${sliceData.varyingUnit})` : ''}` },
+          title: { text: `${sliceData.varyingDrug} Concentration${sliceData.varyingUnit ? ` (${sliceData.varyingUnit})` : ''}`, font: axisTitleFont },
+          tickfont: axisTickFont,
           tickmode: 'array', tickvals: sliceData.xPlot, ticktext: sliceData.doseLabels,
           showline: true, linewidth: 2, linecolor: '#000', ticks: 'outside', tickwidth: 1.5, gridcolor: '#e2e8f0',
         },
         yaxis: {
-          title: { text: sliceData.normalizeToZero ? 'Relative (%)' : '%' },
+          title: { text: sliceData.normalizeToZero ? 'Relative (%)' : '%', font: axisTitleFont },
+          tickfont: axisTickFont,
           range: [0, 112],
           showline: true, linewidth: 2, linecolor: '#000', ticks: 'outside', tickwidth: 1.5, gridcolor: '#e2e8f0',
         },
-        legend: { x: 0.98, y: 0.98, xanchor: 'right', yanchor: 'top', bgcolor: 'rgba(255,255,255,0.88)', bordercolor: '#e2e8f0', borderwidth: 1 },
-        margin: { l: 68, r: 22, t: 48, b: 56 },
+        legend: { x: 0.98, y: 0.98, xanchor: 'right', yanchor: 'top', font: { size: Math.max(9, fs - 0.5) }, bgcolor: 'rgba(255,255,255,0.88)', bordercolor: '#e2e8f0', borderwidth: 1 },
+        margin: { l: mL2d, r: 22, t: mT2d, b: mB2d },
         paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
-      }, { responsive: true, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
+      }, { responsive: !plotW, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
       return
     }
 
@@ -670,10 +913,10 @@ export function SynergyView({
         const text = multiRep && sd !== null && sd > 0 ? `${v.toFixed(1)}<br><sub>±${sd.toFixed(1)}</sub>` : v.toFixed(1)
         annotations.push({
           x: c, y: r, text, showarrow: false,
-          font: { size: multiRep ? 10.5 : 11, color: v > 55 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
+          font: { size: Math.max(8, fs - (multiRep ? 1.5 : 1)), color: v > 55 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
         })
       }))
-      const cbFs = custom.cbFontSize ?? DEFAULT_2D.cbFontSize
+      const cbFs = custom.cbFontSize ?? cbFsDefault
       void Plotly.react(el, [{
         type: 'heatmap', z, x: xIdx, y: yIdx,
         colorscale: 'YlGnBu', zmin: 0, zmax: 100, reversescale: true,
@@ -692,19 +935,21 @@ export function SynergyView({
         hovertemplate: `${state.drugRow}: %{customdata[0]}<br>${state.drugCol}: %{customdata[1]}<br>%: %{z:.1f}%<extra></extra>`,
         customdata: yLabels.map((yl) => xLabels.map((xl) => [yl, xl])),
       } as unknown as Plotly.Data], {
+        width: plotW,
+        height: plotH,
         title: {
           text: `${state.title || 'Dose–response'} — %${multiRep ? ` (n=${result.nReplicates})` : ''}`,
-          font: { size: custom.titleFontSize ?? DEFAULT_2D.titleFontSize, color: '#0f172a' },
+          font: { size: custom.titleFontSize ?? titleFsDefault, color: '#0f172a' },
           xref: 'container', yref: 'container',
           x: custom.titlePos?.x ?? DEFAULT_2D.titleX, xanchor: 'center',
           y: custom.titlePos?.y ?? DEFAULT_2D.titleY, yanchor: 'top',
         },
-        xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
-        yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
+        xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}`, font: axisTitleFont }, tickfont: axisTickFont, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+        yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}`, font: axisTitleFont }, tickfont: axisTickFont, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
         annotations,
-        margin: { l: 74, r: 24, t: 48, b: 60 },
+        margin: { l: mL2d, r: 24, t: mT2d, b: mB2d },
         paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
-      }, { responsive: true, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
+      }, { responsive: !plotW, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
       return
     }
 
@@ -744,7 +989,7 @@ export function SynergyView({
       )
 
       const activeCam = (camera3dRef.current ?? { eye: BASE_3D_EYE }) as Record<string, unknown>
-      const cbFs = custom.cbFontSize ?? DEFAULT_3D.cbFontSize
+      const cbFs = custom.cbFontSize ?? cbFsDefault
 
       void Plotly.react(el, [{
         type: 'surface',
@@ -773,9 +1018,11 @@ export function SynergyView({
           tickfont: { size: cbFs, color: '#0f172a' },
         },
       } as unknown as Plotly.Data], {
+        width: plotW,
+        height: plotH,
         title: {
           text: state.title || `${state.drugRow} × ${state.drugCol} (${state.method.toUpperCase()})`,
-          font: { size: custom.titleFontSize ?? DEFAULT_3D.titleFontSize, color: '#0f172a' },
+          font: { size: custom.titleFontSize ?? titleFsDefault, color: '#0f172a' },
           xref: 'container', yref: 'container',
           x: custom.titlePos?.x ?? DEFAULT_3D.titleX,
           xanchor: 'center',
@@ -788,14 +1035,14 @@ export function SynergyView({
           domain: { x: [0.06, 0.84], y: [0.02, 0.92] },
           aspectmode: 'manual',
           aspectratio: { x: scaleX, y: scaleY, z: scaleZ },
-          xaxis: { title: { text: `${state.drugCol} (${state.colUnit})` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
-          yaxis: { title: { text: `${state.drugRow} (${state.rowUnit})` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels },
-          zaxis: { title: { text: 'Synergy (%)' }, ...(zRange ? { range: zRange } : {}) },
+          xaxis: { title: { text: `${state.drugCol} (${state.colUnit})`, font: { size: fs + 1 } }, tickfont: { size: Math.max(9, fs - 1) }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+          yaxis: { title: { text: `${state.drugRow} (${state.rowUnit})`, font: { size: fs + 1 } }, tickfont: { size: Math.max(9, fs - 1) }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels },
+          zaxis: { title: { text: 'Synergy (%)', font: { size: fs + 1 } }, tickfont: { size: Math.max(9, fs - 1) }, ...(zRange ? { range: zRange } : {}) },
           camera: activeCam,
         },
         margin: { l: 10, r: 8, t: 24, b: 4 },
         paper_bgcolor: '#ffffff',
-      }, { responsive: true, displaylogo: false, scrollZoom: true }).then(() => requestAnimationFrame(measureHandles))
+      }, { responsive: !plotW, displaylogo: false, scrollZoom: true }).then(() => requestAnimationFrame(measureHandles))
 
       // Passively store 3D camera only — ZERO restyle/relayout/setState during wheel zoom so zooming is smooth & title/colorbar stay fixed
       const gd = el as unknown as {
@@ -819,11 +1066,11 @@ export function SynergyView({
       const text = multiRep && sd !== null && sd > 0 ? `<b>${v.toFixed(1)}</b><br><sub>±${sd.toFixed(1)}</sub>` : v.toFixed(1)
       annotations.push({
         x: c, y: r, text, showarrow: false,
-        font: { size: multiRep ? 10.5 : 11.5, color: dark ? '#ffffff' : '#1e293b', family: 'Arial, sans-serif' },
+        font: { size: Math.max(8, fs - (multiRep ? 1.5 : 0.5)), color: dark ? '#ffffff' : '#1e293b', family: 'Arial, sans-serif' },
       })
     }))
 
-    const cbFs = custom.cbFontSize ?? DEFAULT_2D.cbFontSize
+    const cbFs = custom.cbFontSize ?? cbFsDefault
     void Plotly.react(el, [{
       type: 'heatmap', z, x: xIdx, y: yIdx,
       colorscale: synColorscale, zmin: -absMax, zmax: absMax, zmid: 0,
@@ -846,20 +1093,22 @@ export function SynergyView({
         return [yl, xl, txt]
       })),
     } as unknown as Plotly.Data], {
+      width: plotW,
+      height: plotH,
       title: {
         text: state.title || `${state.drugRow} × ${state.drugCol}`,
-        font: { size: custom.titleFontSize ?? DEFAULT_2D.titleFontSize, color: '#0f172a' },
+        font: { size: custom.titleFontSize ?? titleFsDefault, color: '#0f172a' },
         xref: 'container', yref: 'container',
         x: custom.titlePos?.x ?? DEFAULT_2D.titleX, xanchor: 'center',
         y: custom.titlePos?.y ?? DEFAULT_2D.titleY, yanchor: 'top',
       },
-      xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
-      yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
+      xaxis: { title: { text: `${state.drugCol}${state.colUnit ? ` (${state.colUnit})` : ''}`, font: axisTitleFont }, tickfont: axisTickFont, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
+      yaxis: { title: { text: `${state.drugRow}${state.rowUnit ? ` (${state.rowUnit})` : ''}`, font: axisTitleFont }, tickfont: axisTickFont, tickmode: 'array', tickvals: yIdx, ticktext: yLabels, autorange: 'reversed' },
       annotations,
-      margin: { l: 74, r: 24, t: 48, b: 60 },
+      margin: { l: mL2d, r: 24, t: mT2d, b: mB2d },
       paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff',
-    }, { responsive: true, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
-  }, [hasData, state, result, plotMode, multiRep, smooth3d, scaleX, scaleY, scaleZ, zMinStr, zMaxStr, sliceData, sliceErr, sliceTitle, layoutResetTick, measureHandles])
+    }, { responsive: !plotW, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
+  }, [hasData, isGeneral, generalRes, state, result, plotMode, multiRep, smooth3d, smoothContour, scaleX, scaleY, scaleZ, zMinStr, zMaxStr, sliceData, sliceErr, sliceTitle, layoutResetTick, measureHandles, plotWidth, plotHeight, baseFontSize])
 
   const setField = <K extends keyof SynergyState>(k: K, v: SynergyState[K]) => onChange({ ...state, [k]: v })
 
@@ -993,24 +1242,58 @@ export function SynergyView({
 
   const getSvgOverride = (): SynergySvgLayoutOverride | undefined => {
     const c = customLayoutsRef.current[plotMode]
-    if (!c || (
-      !c.titlePos && c.titleFontSize === undefined &&
-      !c.cbPos && c.cbLen === undefined &&
-      c.cbThickness === undefined && c.cbFontSize === undefined
-    )) return undefined
+    const hasPosOrFont = !!(
+      c && (
+        c.titlePos || c.titleFontSize !== undefined ||
+        c.cbPos || c.cbLen !== undefined ||
+        c.cbThickness !== undefined || c.cbFontSize !== undefined
+      )
+    )
+    const hasGlobal = plotWidth > 0 || plotHeight !== 470 || baseFontSize !== 12
+    if (!hasPosOrFont && !hasGlobal) return undefined
     return {
-      titlePos: c.titlePos ?? null,
-      titleFontSize: c.titleFontSize ?? null,
-      cbPos: c.cbPos ?? null,
-      cbLen: c.cbLen ?? null,
-      cbThickness: c.cbThickness ?? null,
-      cbFontSize: c.cbFontSize ?? null,
+      titlePos: c?.titlePos ?? null,
+      titleFontSize: c?.titleFontSize ?? null,
+      cbPos: c?.cbPos ?? null,
+      cbLen: c?.cbLen ?? null,
+      cbThickness: c?.cbThickness ?? null,
+      cbFontSize: c?.cbFontSize ?? null,
+      plotWidth: plotWidth > 0 ? plotWidth : null,
+      plotHeight: plotHeight !== 470 ? plotHeight : null,
+      baseFontSize: baseFontSize !== 12 ? baseFontSize : null,
     }
   }
 
   const exportPlot = async (format: ExportFormat) => {
     try {
       const ov = getSvgOverride()
+      if (isGeneral && generalRes) {
+        if (plotMode === 'heatmap2d') {
+          const zLoNum = zMinStr.trim() !== '' && Number.isFinite(Number(zMinStr)) ? Number(zMinStr) : undefined
+          const zHiNum = zMaxStr.trim() !== '' && Number.isFinite(Number(zMaxStr)) ? Number(zMaxStr) : undefined
+          const { svg, width, height } = renderGeneralMatrixToSvg(state, generalRes, ov, zLoNum, zHiNum)
+          const blob = await exportSvgAs(svg, width, height, format, 300)
+          const base = (state.title || `${state.drugRow}_${state.drugCol}_heatmap`).replace(/[^a-z0-9_-]+/gi, '_')
+          onDownload(blob, `${base}.${format}`)
+          return
+        }
+        if (plotRef.current) {
+          const el = plotRef.current
+          if (plotMode === 'surface3d') {
+            const liveCam = getLive3dCamera(el)
+            camera3dRef.current = liveCam
+            await Plotly.relayout(el, { 'scene.camera': liveCam } as Record<string, unknown>)
+          }
+          const w = Math.max(320, Math.round(el.clientWidth || 720))
+          const h = Math.max(260, Math.round(el.clientHeight || 500))
+          const imgFmt = format === 'svg' ? 'svg' : 'png'
+          const dataUrl = await Plotly.toImage(el, { format: imgFmt, width: w, height: h, scale: 2 })
+          const blob = await (await fetch(dataUrl)).blob()
+          const base = (state.title || `${state.drugRow}_${state.drugCol}_${plotMode}`).replace(/[^a-z0-9_-]+/gi, '_')
+          onDownload(blob, `${base}.${imgFmt}`)
+          return
+        }
+      }
       if (plotMode === 'slice' && sliceData) {
         const { svg, width, height } = renderSliceToSvg(sliceData, sliceErr, sliceTitle, ov)
         const blob = await exportSvgAs(svg, width, height, format, 300)
@@ -1052,13 +1335,18 @@ export function SynergyView({
     if (!hasData) return
     try {
       const ov = getSvgOverride()
-      if (plotMode === 'slice' && sliceData) {
+      if (isGeneral && generalRes && plotMode === 'heatmap2d') {
+        const zLoNum = zMinStr.trim() !== '' && Number.isFinite(Number(zMinStr)) ? Number(zMinStr) : undefined
+        const zHiNum = zMaxStr.trim() !== '' && Number.isFinite(Number(zMaxStr)) ? Number(zMaxStr) : undefined
+        const { svg, width, height } = renderGeneralMatrixToSvg(state, generalRes, ov, zLoNum, zHiNum)
+        await copySvgToClipboard(svg, width, height, 300)
+      } else if (!isGeneral && plotMode === 'slice' && sliceData) {
         const { svg, width, height } = renderSliceToSvg(sliceData, sliceErr, sliceTitle, ov)
         await copySvgToClipboard(svg, width, height, 300)
-      } else if (plotMode === 'viab2d') {
+      } else if (!isGeneral && plotMode === 'viab2d') {
         const { svg, width, height } = renderViabilityToSvg(state, result, ov)
         await copySvgToClipboard(svg, width, height, 300)
-      } else if (plotMode === 'heatmap2d') {
+      } else if (!isGeneral && plotMode === 'heatmap2d') {
         const { svg, width, height } = renderSynergyToSvg(state, result, ov)
         await copySvgToClipboard(svg, width, height, 300)
       } else if (plotRef.current) {
@@ -1118,6 +1406,12 @@ export function SynergyView({
       mat.forEach((row, r) => lines.push([state.rowDoses[r], ...row.map((v) => (v === null ? '' : v.toFixed(dec)))].map(q).join(',')))
       lines.push('')
     }
+    if (isGeneral && generalRes) {
+      dump(`${state.zLabel || 'Matrix'} (${multiRep ? `Mean of ${generalRes.nReplicates} reps` : 'Rep 1'})`, generalRes.values, 4)
+      if (multiRep) dump('SD', generalRes.sd, 4)
+      onDownload(new Blob([lines.join('\n')], { type: 'text/csv' }), 'matrix_results.csv')
+      return
+    }
     dump(`% (${multiRep ? `Mean of ${result.nReplicates} reps` : 'Rep 1'})`, result.viabilityPct, 4)
     if (multiRep) dump('% SD', result.viabilitySd, 4)
     dump(`Synergy Score (${state.method.toUpperCase()}, %${multiRep ? ' Mean' : ''})`, result.synergy, 2)
@@ -1139,6 +1433,27 @@ export function SynergyView({
 
   const scoreClass = result.meanScore === null ? '' : result.meanScore > 10 ? 'syn-pos' : result.meanScore < -10 ? 'syn-neg' : 'syn-add'
 
+  const switchMatrixMode = (mode: MatrixMode) => {
+    if ((state.matrixMode ?? 'synergy') === mode) return
+    onChange({
+      ...state,
+      matrixMode: mode,
+      ...(mode === 'general' && state.blankMode === 'row' && !state.plates.some((pl) => pl.blanks.some((b) => b.trim() !== ''))
+        ? { blankMode: 'none' }
+        : {}),
+    })
+    setStep('raw')
+    setPlotMode('heatmap2d')
+  }
+
+  const loadGeneralSample = (next: SynergyState) => {
+    onChange(next)
+    setStep('raw')
+    setZMinStr('')
+    setZMaxStr('')
+    setPlotMode(next.defaultGeneralPlot ?? 'heatmap2d')
+  }
+
   return (
     <div className="app-layout">
       <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
@@ -1146,17 +1461,33 @@ export function SynergyView({
 
       {sidebarOpen && (
         <aside className="sidebar">
-          <div className="sb-section">
-            <div className="sb-field">
-              <label>{t('model')}</label>
-              <select value={state.method} onChange={(e) => setField('method', e.target.value as SynergyMethod)}>
-                <option value="bliss">Bliss Independence</option>
-                <option value="hsa">HSA (Highest Single Agent)</option>
-                <option value="loewe">Loewe Additivity</option>
-                <option value="zip">ZIP (Zero Interaction Potency)</option>
-              </select>
+          {IS_DEV && (
+            <div className="sb-section">
+              <div className="sec-title">{t('matrixMode')}</div>
+              <div className="seg-2">
+                <button type="button" className={!isGeneral ? 'active' : ''} onClick={() => switchMatrixMode('synergy')}>
+                  {t('synergyMode')}
+                </button>
+                <button type="button" className={isGeneral ? 'active' : ''} onClick={() => switchMatrixMode('general')}>
+                  {t('generalMatrixMode')}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
+
+          {!isGeneral && (
+            <div className="sb-section">
+              <div className="sb-field">
+                <label>{t('model')}</label>
+                <select value={state.method} onChange={(e) => setField('method', e.target.value as SynergyMethod)}>
+                  <option value="bliss">Bliss Independence</option>
+                  <option value="hsa">HSA (Highest Single Agent)</option>
+                  <option value="loewe">Loewe Additivity</option>
+                  <option value="zip">ZIP (Zero Interaction Potency)</option>
+                </select>
+              </div>
+            </div>
+          )}
 
           <div className="sb-section">
             <div className="sec-title">{t('platesSec')} ({state.plates.length})</div>
@@ -1197,7 +1528,13 @@ export function SynergyView({
                   ))}
                   <div className="sb-row-2" style={{ marginTop: 4 }}>
                     <button type="button" className="btn btn-sm" onClick={addReplicate}>{t('addRep')}</button>
-                    <button type="button" className="btn btn-sm" onClick={() => onChange(blankSynergyState())}>{t('clear')}</button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onChange(isGeneral ? { ...blankSynergyState(), matrixMode: 'general', blankMode: 'none', drugRow: 'Row Factor', rowUnit: '', drugCol: 'Col Factor', colUnit: '', zLabel: 'Value' } : blankSynergyState())}
+                    >
+                      {t('clear')}
+                    </button>
                   </div>
                 </div>
               )}
@@ -1206,17 +1543,50 @@ export function SynergyView({
             <div className={`run-folder ${examplesOpen ? 'open' : ''}`}>
               <button type="button" className="run-folder-head" onClick={() => setExamplesOpen((o) => !o)}>
                 <span>{examplesOpen ? '▾' : '▸'} {t('examplesSec')}</span>
-                <span className="badge">1</span>
+                <span className="badge">{isGeneral ? 4 : 1}</span>
               </button>
               {examplesOpen && (
                 <div className="run-folder-body">
-                  <div className="sample-item" onClick={() => onChange(sampleSynergyTriplicateState())}>
-                    <div className="sample-item-top"><strong>Drug A × Drug B</strong></div>
-                    <div className="sample-badges">
-                      <span className="badge">7×7</span>
-                      <span className="badge badge-teal">3 Reps (Mean±SD)</span>
+                  {!isGeneral ? (
+                    <div className="sample-item" onClick={() => onChange(sampleSynergyTriplicateState())}>
+                      <div className="sample-item-top"><strong>Drug A × Drug B</strong></div>
+                      <div className="sample-badges">
+                        <span className="badge">7×7</span>
+                        <span className="badge badge-teal">3 Reps (Mean±SD)</span>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <>
+                      <div className="sample-item" onClick={() => loadGeneralSample(sampleExpressionContourState())}>
+                        <div className="sample-item-top"><strong>Expression Contour</strong></div>
+                        <div className="sample-badges">
+                          <span className="badge">Contour</span>
+                          <span className="badge badge-teal">IPTG × Temp</span>
+                        </div>
+                      </div>
+                      <div className="sample-item" onClick={() => loadGeneralSample(samplePrimerMatrixState())}>
+                        <div className="sample-item-top"><strong>Primer Matrix (PCR)</strong></div>
+                        <div className="sample-badges">
+                          <span className="badge">Heatmap</span>
+                          <span className="badge badge-teal">Fwd × Rev · Ct</span>
+                        </div>
+                      </div>
+                      <div className="sample-item" onClick={() => loadGeneralSample(sampleGeneticInteractionState())}>
+                        <div className="sample-item-top"><strong>Genetic Interaction</strong></div>
+                        <div className="sample-badges">
+                          <span className="badge badge-rose">RdBu</span>
+                          <span className="badge badge-teal">KO × KO · log2FC</span>
+                        </div>
+                      </div>
+                      <div className="sample-item" onClick={() => loadGeneralSample(sampleBufferScreeningState())}>
+                        <div className="sample-item-top"><strong>Buffer Screening</strong></div>
+                        <div className="sample-badges">
+                          <span className="badge badge-amber">Contour</span>
+                          <span className="badge badge-teal">pH × NaCl</span>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1230,7 +1600,7 @@ export function SynergyView({
       )}
 
       <main className="main-content">
-        {hasData && result.error && <div className="error inline">{result.error}</div>}
+        {!isGeneral && hasData && result.error && <div className="error inline">{result.error}</div>}
 
         <div className="synergy-panes">
           <div className="card">
@@ -1238,33 +1608,46 @@ export function SynergyView({
               <div className="card-title">
                 {t('dataTable')}
                 <span className="badge">{activePlate.name}</span>
-                {multiRep && <span className="badge badge-teal">Mean (n={result.nReplicates})</span>}
+                {multiRep && <span className="badge badge-teal">Mean (n={isGeneral ? generalRes?.nReplicates : result.nReplicates})</span>}
               </div>
-              <div className="card-head-actions">
-                <button
-                  type="button"
-                  className={`outlier-btn ${scanOutliers ? 'active' : ''}`}
-                  onClick={() => setScanOutliers((v) => !v)}
-                  title={lang === 'kr' ? '반복 플레이트 간 또는 인접 웰 대비 튀는 값 의심 셀 찾기' : 'Find suspected outliers across replicates or neighboring wells'}
-                >
-                  {lang === 'kr' ? '⚠ 튀는 값 찾기' : '⚠ Find outliers'}
-                  {scanOutliers && synSuspects.length > 0 ? ` (${synSuspects.length})` : ''}
-                </button>
-              </div>
+              {IS_DEV && !isGeneral && (
+                <div className="card-head-actions">
+                  <button
+                    type="button"
+                    className={`outlier-btn ${scanOutliers ? 'active' : ''}`}
+                    onClick={() => setScanOutliers((v) => !v)}
+                    title={lang === 'kr' ? '반복 플레이트 간 또는 인접 웰 대비 튀는 값 의심 셀 찾기' : 'Find suspected outliers across replicates or neighboring wells'}
+                  >
+                    {lang === 'kr' ? '⚠ 튀는 값 찾기' : '⚠ Find outliers'}
+                    {scanOutliers && synSuspects.length > 0 ? ` (${synSuspects.length})` : ''}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="card-body">
               {/* Matrix Table Setup (Order: Input → Grid → Drugs & Axes → Blank) */}
               <div className="matrix-setup">
                 <div className="matrix-setup-row">
-                  <label className="matrix-setup-field ms-grow">
-                    {t('input')}
-                    <select value={state.inputMode} onChange={(e) => setField('inputMode', e.target.value as SynergyInputMode)}>
-                      <option value="raw_viability">Raw absorbance/RLU (higher = 100%)</option>
-                      <option value="viability_pct">% (0–100)</option>
-                      <option value="inhibition_pct">% Inhibition (0–100)</option>
-                    </select>
-                  </label>
+                  {!isGeneral ? (
+                    <label className="matrix-setup-field ms-grow">
+                      {t('input')}
+                      <select value={state.inputMode} onChange={(e) => setField('inputMode', e.target.value as SynergyInputMode)}>
+                        <option value="raw_viability">Raw absorbance/RLU (higher = 100%)</option>
+                        <option value="viability_pct">% (0–100)</option>
+                        <option value="inhibition_pct">% Inhibition (0–100)</option>
+                      </select>
+                    </label>
+                  ) : (
+                    <label className="matrix-setup-field ms-grow">
+                      {lang === 'kr' ? '측정값 라벨 (Z / 막대)' : 'Value Label (Z / Colorbar)'}
+                      <input
+                        value={state.zLabel ?? ''}
+                        placeholder="e.g. Ct, log2 FC, Expression (%)"
+                        onChange={(e) => setField('zLabel', e.target.value)}
+                      />
+                    </label>
+                  )}
                   <div className="matrix-setup-field">
                     <span>{t('grid')}</span>
                     <div className="matrix-setup-inline">
@@ -1278,7 +1661,7 @@ export function SynergyView({
 
                 <div className="matrix-setup-row">
                   <label className="matrix-setup-field ms-drug">
-                    {t('vertDrug')}
+                    {isGeneral ? (lang === 'kr' ? '세로축 이름 (↓)' : 'Row Axis (↓)') : t('vertDrug')}
                     <input value={state.drugRow} onChange={(e) => setField('drugRow', e.target.value)} />
                   </label>
                   <label className="matrix-setup-field ms-unit">
@@ -1286,7 +1669,7 @@ export function SynergyView({
                     <input value={state.rowUnit} onChange={(e) => setField('rowUnit', e.target.value)} />
                   </label>
                   <label className="matrix-setup-field ms-drug">
-                    {t('horizDrug')}
+                    {isGeneral ? (lang === 'kr' ? '가로축 이름 (→)' : 'Col Axis (→)') : t('horizDrug')}
                     <input value={state.drugCol} onChange={(e) => setField('drugCol', e.target.value)} />
                   </label>
                   <label className="matrix-setup-field ms-unit">
@@ -1317,7 +1700,7 @@ export function SynergyView({
                 </div>
               </div>
 
-              {scanOutliers && (
+              {IS_DEV && !isGeneral && scanOutliers && (
                 <div className="outlier-bar">
                   <div className="outlier-bar-top">
                     <strong>
@@ -1401,12 +1784,18 @@ export function SynergyView({
               )}
 
               <div className="step-tabs">
-                {([
-                  ['raw', `1. Raw + Blank (${activePlate.name})`],
-                  ['blank', `2. Blank Sub. (${activePlate.name})`],
-                  ['viab', multiRep ? `3. % (Mean ± SD)` : '3. %'],
-                  ['syn', multiRep ? `4. Synergy (Mean ± SD)` : '4. Synergy Matrix'],
-                ] as [StepTab, string][]).map(([id, lbl]) => (
+                {(!isGeneral
+                  ? ([
+                      ['raw', `1. Raw + Blank (${activePlate.name})`],
+                      ['blank', `2. Blank Sub. (${activePlate.name})`],
+                      ['viab', multiRep ? `3. % (Mean ± SD)` : '3. %'],
+                      ['syn', multiRep ? `4. Synergy (Mean ± SD)` : '4. Synergy Matrix'],
+                    ] as [StepTab, string][])
+                  : ([
+                      ['raw', `1. Raw Data (${activePlate.name})`],
+                      ['blank', multiRep ? `2. Mean ± SD (n=${generalRes?.nReplicates ?? 1})` : '2. Processed Values'],
+                    ] as [StepTab, string][])
+                ).map(([id, lbl]) => (
                   <button key={id} className={step === id ? 'active' : ''} onClick={() => setStep(id)}>{lbl}</button>
                 ))}
               </div>
@@ -1422,7 +1811,7 @@ export function SynergyView({
                             <input
                               data-nav={`-1:${c}`}
                               value={d}
-                              placeholder="dose"
+                              placeholder={isGeneral ? 'label' : 'dose'}
                               onPaste={(e) => handleColDosePaste(c, e)}
                               onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, -1, c)}
                               onChange={(e) => {
@@ -1444,7 +1833,7 @@ export function SynergyView({
                             <input
                               data-nav={`${r}:-1`}
                               value={state.rowDoses[r] ?? ''}
-                              placeholder="dose"
+                              placeholder={isGeneral ? 'label' : 'dose'}
                               onPaste={(e) => handleRowDosePaste(r, e)}
                               onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, r, -1)}
                               onChange={(e) => {
@@ -1455,14 +1844,14 @@ export function SynergyView({
                           </td>
                           {row.map((val, c) => {
                             const isEx = (activePlate.excluded ?? []).includes(`${r}:${c}`)
-                            const suspect = !isEx ? activeSuspectMap.get(`${r}:${c}`) : undefined
+                            const suspect = IS_DEV && !isEx ? activeSuspectMap.get(`${r}:${c}`) : undefined
                             const tip = isEx
                               ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include')
                               : suspect
                                 ? (lang === 'kr'
                                     ? `⚠ 튀는 값 의심 (${suspect.reason}, 나머지 평균 ${suspect.othersMean.toFixed(1)}%) — 우클릭으로 제외`
                                     : `⚠ Suspected outlier (${suspect.reason}, others mean ${suspect.othersMean.toFixed(1)}%) — right-click to exclude`)
-                                : (lang === 'kr' ? '우클릭으로 튀는 값 제외 (빈칸과 동일하게 평균에서 제외)' : 'Right-click to exclude outlier from average')
+                                : (lang === 'kr' ? '우클릭으로 값 제외 (빈칸과 동일하게 평균에서 제외)' : 'Right-click to exclude cell from average')
                             return (
                               <td key={c} className={`${isEx ? 'excluded' : ''} ${suspect ? 'outlier-suspect' : ''}`.trim() || undefined}>
                                 <input
@@ -1499,19 +1888,24 @@ export function SynergyView({
                     <thead>
                       <tr>
                         <th className="corner">↓ {state.drugRow} \ {state.drugCol} →</th>
-                        {state.colDoses.map((d, c) => <th key={c}>{d}</th>)}
+                        {state.colDoses.map((d, c) => <th key={c}>{d || `C${c + 1}`}</th>)}
                       </tr>
                     </thead>
                     <tbody>
-                      {(step === 'blank' ? result.blankSubtracted : step === 'viab' ? result.viabilityPct : result.synergy).map((row, r) => (
+                      {(isGeneral && generalRes
+                        ? generalRes.values
+                        : (step === 'blank' ? result.blankSubtracted : step === 'viab' ? result.viabilityPct : result.synergy)
+                      ).map((row, r) => (
                         <tr key={r}>
-                          <td className="dose-cell">{state.rowDoses[r]}</td>
+                          <td className="dose-cell">{state.rowDoses[r] || `R${r + 1}`}</td>
                           {row.map((v, c) => {
-                            const sd = step === 'viab' ? result.viabilitySd[r][c] : step === 'syn' ? result.synergySd[r][c] : null
-                            const cls = step === 'syn' && v !== null
+                            const sd = isGeneral && generalRes
+                              ? generalRes.sd[r][c]
+                              : (step === 'viab' ? result.viabilitySd[r][c] : step === 'syn' ? result.synergySd[r][c] : null)
+                            const cls = !isGeneral && step === 'syn' && v !== null
                               ? (v >= 5 ? 'cell-pos' : v <= -5 ? 'cell-neg' : '')
                               : ''
-                            const dec = step === 'blank' ? 4 : 1
+                            const dec = isGeneral ? 2 : (step === 'blank' ? 4 : 1)
                             return (
                               <td key={c} className={cls}>
                                 {fmt(v, dec)}
@@ -1532,10 +1926,20 @@ export function SynergyView({
           <div className="card">
             <div className="card-head">
               <div className="view-tabs">
-                <button className={plotMode === 'heatmap2d' ? 'active' : ''} onClick={() => setPlotMode('heatmap2d')}>2D Synergy</button>
-                <button className={plotMode === 'surface3d' ? 'active' : ''} onClick={() => setPlotMode('surface3d')}>3D Surface</button>
-                <button className={plotMode === 'viab2d' ? 'active' : ''} onClick={() => setPlotMode('viab2d')}>%</button>
-                <button className={plotMode === 'slice' ? 'active' : ''} onClick={() => setPlotMode('slice')}>Slice Curve</button>
+                {!isGeneral ? (
+                  <>
+                    <button className={plotMode === 'heatmap2d' ? 'active' : ''} onClick={() => setPlotMode('heatmap2d')}>2D Synergy</button>
+                    <button className={plotMode === 'surface3d' ? 'active' : ''} onClick={() => setPlotMode('surface3d')}>3D Surface</button>
+                    <button className={plotMode === 'viab2d' ? 'active' : ''} onClick={() => setPlotMode('viab2d')}>%</button>
+                    <button className={plotMode === 'slice' ? 'active' : ''} onClick={() => setPlotMode('slice')}>Slice Curve</button>
+                  </>
+                ) : (
+                  <>
+                    <button className={plotMode === 'heatmap2d' ? 'active' : ''} onClick={() => setPlotMode('heatmap2d')}>2D Heatmap</button>
+                    <button className={plotMode === 'contour' ? 'active' : ''} onClick={() => setPlotMode('contour')}>Contour</button>
+                    <button className={plotMode === 'surface3d' ? 'active' : ''} onClick={() => setPlotMode('surface3d')}>3D Surface</button>
+                  </>
+                )}
               </div>
               <div className="card-head-actions">
                 <button type="button" className="btn btn-sm" disabled={!hasData} onClick={copyPlot} title={t('copyTransparentTip')}>
@@ -1567,34 +1971,102 @@ export function SynergyView({
                 )}
               </div>
 
-              <div className="syn-kpis">
-                <div className={`syn-kpi ${scoreClass}`}>
-                  <small>Mean Synergy ({state.method.toUpperCase()}{multiRep ? `, n=${result.nReplicates}` : ''})</small>
-                  <strong>
-                    {result.meanScore === null ? '—' : `${result.meanScore > 0 ? '+' : ''}${result.meanScore.toFixed(2)}`}
-                    {multiRep && result.meanScoreSd !== null ? ` ± ${result.meanScoreSd.toFixed(2)}` : ''}
-                  </strong>
-                  <span>{result.interpretation}</span>
+              {!isGeneral ? (
+                <div className="syn-kpis">
+                  <div className={`syn-kpi ${scoreClass}`}>
+                    <small>Mean Synergy ({state.method.toUpperCase()}{multiRep ? `, n=${result.nReplicates}` : ''})</small>
+                    <strong>
+                      {result.meanScore === null ? '—' : `${result.meanScore > 0 ? '+' : ''}${result.meanScore.toFixed(2)}`}
+                      {multiRep && result.meanScoreSd !== null ? ` ± ${result.meanScoreSd.toFixed(2)}` : ''}
+                    </strong>
+                    <span>{result.interpretation}</span>
+                  </div>
+                  <div className="syn-kpi">
+                    <small>Peak Synergy</small>
+                    <strong>
+                      {result.maxScore ? `${result.maxScore.value > 0 ? '+' : ''}${result.maxScore.value.toFixed(1)}` : '—'}
+                      {multiRep && result.maxScore?.sd ? ` ± ${result.maxScore.sd.toFixed(1)}` : ''}
+                    </strong>
+                    <span>{result.maxScore ? `${result.maxScore.rowDose} × ${result.maxScore.colDose}` : '—'}</span>
+                  </div>
+                  <div className="syn-kpi">
+                    <small>{state.drugRow} IC50</small>
+                    <strong>{result.ic50Row ? `${Number(result.ic50Row.toPrecision(4))} ${state.rowUnit}` : '—'}</strong>
+                    <span>Single agent</span>
+                  </div>
+                  <div className="syn-kpi">
+                    <small>{state.drugCol} IC50</small>
+                    <strong>{result.ic50Col ? `${Number(result.ic50Col.toPrecision(4))} ${state.colUnit}` : '—'}</strong>
+                    <span>Single agent</span>
+                  </div>
                 </div>
-                <div className="syn-kpi">
-                  <small>Peak Synergy</small>
-                  <strong>
-                    {result.maxScore ? `${result.maxScore.value > 0 ? '+' : ''}${result.maxScore.value.toFixed(1)}` : '—'}
-                    {multiRep && result.maxScore?.sd ? ` ± ${result.maxScore.sd.toFixed(1)}` : ''}
-                  </strong>
-                  <span>{result.maxScore ? `${result.maxScore.rowDose} × ${result.maxScore.colDose}` : '—'}</span>
+              ) : generalRes && (
+                <div className="syn-kpis">
+                  <div className="syn-kpi">
+                    <small>{state.zLabel || 'Mean'}{multiRep ? ` (n=${generalRes.nReplicates})` : ''}</small>
+                    <strong>{generalRes.meanVal !== null ? Number(generalRes.meanVal.toPrecision(4)) : '—'}</strong>
+                    <span>{lang === 'kr' ? '전체 평균' : 'Matrix mean'}</span>
+                  </div>
+                  <div className="syn-kpi syn-pos">
+                    <small>{lang === 'kr' ? '최댓값' : 'Maximum'}</small>
+                    <strong>{generalRes.maxCell ? Number(generalRes.maxCell.value.toPrecision(4)) : '—'}</strong>
+                    <span>{generalRes.maxCell ? `${generalRes.maxCell.rowLabel} × ${generalRes.maxCell.colLabel}` : '—'}</span>
+                  </div>
+                  <div className="syn-kpi syn-neg">
+                    <small>{lang === 'kr' ? '최솟값' : 'Minimum'}</small>
+                    <strong>{generalRes.minCell ? Number(generalRes.minCell.value.toPrecision(4)) : '—'}</strong>
+                    <span>{generalRes.minCell ? `${generalRes.minCell.rowLabel} × ${generalRes.minCell.colLabel}` : '—'}</span>
+                  </div>
+                  <div className="syn-kpi">
+                    <small>{lang === 'kr' ? '유효 셀' : 'Valid Cells'}</small>
+                    <strong>{generalRes.validCount}</strong>
+                    <span>{generalRes.rowLabels.length} × {generalRes.colLabels.length}</span>
+                  </div>
                 </div>
-                <div className="syn-kpi">
-                  <small>{state.drugRow} IC50</small>
-                  <strong>{result.ic50Row ? `${Number(result.ic50Row.toPrecision(4))} ${state.rowUnit}` : '—'}</strong>
-                  <span>Single agent</span>
+              )}
+
+              {/* General Matrix Colorscale & Display Controls */}
+              {isGeneral && (
+                <div className="syn-controls">
+                  <label>
+                    {lang === 'kr' ? '색상 팔레트' : 'Palette'}
+                    <select value={state.colorscale ?? 'viridis'} onChange={(e) => setField('colorscale', e.target.value as MatrixColorscale)}>
+                      <option value="viridis">Viridis</option>
+                      <option value="ylgnbu">YlGnBu</option>
+                      <option value="rdbu">RdBu (Diverging)</option>
+                      <option value="ylorrd">YlOrRd</option>
+                      <option value="blues">Blues</option>
+                      <option value="plasma">Plasma</option>
+                    </select>
+                  </label>
+                  <label className="check">
+                    <input type="checkbox" checked={!!state.reverseScale} onChange={(e) => setField('reverseScale', e.target.checked)} />
+                    {lang === 'kr' ? '색상 반전 (낮을수록 진함)' : 'Reverse'}
+                  </label>
+                  <label className="check">
+                    <input type="checkbox" checked={!!state.centerZero} onChange={(e) => setField('centerZero', e.target.checked)} />
+                    {lang === 'kr' ? '0 중심 대칭' : 'Center at 0'}
+                  </label>
+                  {plotMode === 'heatmap2d' && (
+                    <label className="check">
+                      <input type="checkbox" checked={state.showValues !== false} onChange={(e) => setField('showValues', e.target.checked)} />
+                      {lang === 'kr' ? '수치 표시' : 'Show values'}
+                    </label>
+                  )}
+                  {plotMode === 'contour' && (
+                    <label className="check">
+                      <input type="checkbox" checked={smoothContour} onChange={(e) => setSmoothContour(e.target.checked)} />
+                      {lang === 'kr' ? '부드러운 등고선' : 'Smooth contour'}
+                    </label>
+                  )}
+                  <label>
+                    Z range
+                    <input value={zMinStr} placeholder="auto" onChange={(e) => setZMinStr(e.target.value)} style={{ width: 46 }} />
+                    –
+                    <input value={zMaxStr} placeholder="auto" onChange={(e) => setZMaxStr(e.target.value)} style={{ width: 46 }} />
+                  </label>
                 </div>
-                <div className="syn-kpi">
-                  <small>{state.drugCol} IC50</small>
-                  <strong>{result.ic50Col ? `${Number(result.ic50Col.toPrecision(4))} ${state.colUnit}` : '—'}</strong>
-                  <span>Single agent</span>
-                </div>
-              </div>
+              )}
 
               {plotMode === 'surface3d' && (
                 <div className="syn-controls">
@@ -1617,12 +2089,14 @@ export function SynergyView({
                     <input type="range" min={0.2} max={2.5} step={0.1} value={scaleZ} onChange={(e) => setScaleZ(+e.target.value)} />
                     <span>{scaleZ.toFixed(1)}</span>
                   </label>
-                  <label>
-                    Z range
-                    <input value={zMinStr} placeholder="auto" onChange={(e) => setZMinStr(e.target.value)} style={{ width: 46 }} />
-                    –
-                    <input value={zMaxStr} placeholder="auto" onChange={(e) => setZMaxStr(e.target.value)} style={{ width: 46 }} />
-                  </label>
+                  {!isGeneral && (
+                    <label>
+                      Z range
+                      <input value={zMinStr} placeholder="auto" onChange={(e) => setZMinStr(e.target.value)} style={{ width: 46 }} />
+                      –
+                      <input value={zMaxStr} placeholder="auto" onChange={(e) => setZMaxStr(e.target.value)} style={{ width: 46 }} />
+                    </label>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -1635,14 +2109,14 @@ export function SynergyView({
                           'colorbar.thickness': DEFAULT_3D.cbThickness,
                           'colorbar.x': DEFAULT_3D.cbX,
                           'colorbar.y': DEFAULT_3D.cbY,
-                          'colorbar.tickfont.size': DEFAULT_3D.cbFontSize,
-                          'colorbar.title.font.size': DEFAULT_3D.cbFontSize + 1,
+                          'colorbar.tickfont.size': Math.max(8, baseFontSize - 1),
+                          'colorbar.title.font.size': Math.max(9, baseFontSize),
                         } as Record<string, unknown>, [0])
                         void Plotly.relayout(plotRef.current, {
                           'scene.camera': { eye: BASE_3D_EYE },
                           'title.x': DEFAULT_3D.titleX,
                           'title.y': DEFAULT_3D.titleY,
-                          'title.font.size': DEFAULT_3D.titleFontSize,
+                          'title.font.size': baseFontSize + 3,
                         } as Record<string, unknown>).then(() => requestAnimationFrame(measureHandles))
                       }
                     }}
@@ -1652,7 +2126,7 @@ export function SynergyView({
                 </div>
               )}
 
-              {plotMode === 'slice' && sliceData && (
+              {!isGeneral && plotMode === 'slice' && sliceData && (
                 <div className="syn-controls slice-bar">
                   <label>
                     {t('fixDrug')}
@@ -1740,6 +2214,21 @@ export function SynergyView({
                 </div>
               )}
 
+              {hasData && (
+                <GraphSizeBar
+                  width={plotWidth}
+                  height={plotHeight}
+                  fontSize={baseFontSize}
+                  defaultHeight={470}
+                  defaultFontSize={12}
+                  onChange={(patch) => {
+                    if (patch.width !== undefined) setPlotWidth(patch.width)
+                    if (patch.height !== undefined) setPlotHeight(patch.height)
+                    if (patch.fontSize !== undefined) setBaseFontSize(patch.fontSize)
+                  }}
+                />
+              )}
+
               {!hasData ? (
                 <div className="layout-empty" style={{ margin: '24px 0', padding: '44px 20px' }}>
                   <h3>{t('synergyEmptyTitle')}</h3>
@@ -1748,12 +2237,11 @@ export function SynergyView({
               ) : (
                 <>
                   {selectedEl ? (() => {
-                    const defT = plotMode === 'surface3d' ? DEFAULT_3D : plotMode === 'slice' ? DEFAULT_SLICE_TITLE : DEFAULT_2D
                     const defC = plotMode === 'surface3d' ? DEFAULT_3D : DEFAULT_2D
-                    const curTitleFs = curCustom.titleFontSize ?? defT.titleFontSize
+                    const curTitleFs = curCustom.titleFontSize ?? (baseFontSize + 3)
                     const curCbLen = curCustom.cbLen ?? defC.cbLen
                     const curCbThick = curCustom.cbThickness ?? defC.cbThickness
-                    const curCbFs = curCustom.cbFontSize ?? defC.cbFontSize
+                    const curCbFs = curCustom.cbFontSize ?? Math.max(8, baseFontSize - 1)
                     return (
                       <div className="el-inspector" role="toolbar" aria-label={selectedEl === 'title' ? 'Title style editor' : 'Colorbar style editor'}>
                         {selectedEl === 'title' ? (
@@ -1827,57 +2315,70 @@ export function SynergyView({
                   })() : (
                     <div className="el-toolbar-idle">{t('dragElementsHint')}</div>
                   )}
-                  <div className="syn-plot-wrap" ref={wrapRef}>
+                  <div className="plot-stage">
                     <div
-                      ref={plotRef}
-                      className="plot syn-plot"
-                      onMouseDown={() => setSelectedEl(null)}
-                    />
-                    <div className="plot-drag-overlay">
-                      {handleBoxes.title && (
-                        <div
-                          className={`plot-drag-handle ${selectedEl === 'title' ? 'selected' : ''}`}
-                          style={{
-                            left: handleBoxes.title.left - 5,
-                            top: handleBoxes.title.top - 4,
-                            width: handleBoxes.title.width + 10,
-                            height: handleBoxes.title.height + 8,
-                          }}
-                          onPointerDown={(e) => startDragElement('title', e)}
-                          title={lang === 'kr' ? '클릭하여 글씨 크기 편집 · 드래그하여 이동' : 'Click to edit font size · Drag to move'}
-                        >
-                          {selectedEl === 'title' && (
-                            <span className="drag-tag">{lang === 'kr' ? '제목 · 편집 중' : 'Title · Editing'}</span>
-                          )}
-                        </div>
-                      )}
-                      {handleBoxes.colorbar && (
-                        <div
-                          className={`plot-drag-handle colorbar-handle ${selectedEl === 'colorbar' ? 'selected' : ''}`}
-                          style={{
-                            left: handleBoxes.colorbar.left - 4,
-                            top: handleBoxes.colorbar.top - 4,
-                            width: handleBoxes.colorbar.width + 8,
-                            height: handleBoxes.colorbar.height + 8,
-                          }}
-                          onPointerDown={(e) => startDragElement('colorbar', e)}
-                          title={lang === 'kr' ? '클릭하여 길이·두께·글씨 편집 · 드래그하여 이동' : 'Click to edit length/width/font · Drag to move'}
-                        >
-                          {selectedEl === 'colorbar' && (
-                            <span className="drag-tag">{lang === 'kr' ? '막대 · 편집 중' : 'Bar · Editing'}</span>
-                          )}
+                      className="syn-plot-wrap"
+                      ref={wrapRef}
+                      style={{
+                        width: plotWidth > 0 ? `${plotWidth}px` : '100%',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <div
+                        ref={plotRef}
+                        className="plot syn-plot"
+                        style={{
+                          width: plotWidth > 0 ? `${plotWidth}px` : '100%',
+                          height: `${plotHeight}px`,
+                        }}
+                        onMouseDown={() => setSelectedEl(null)}
+                      />
+                      <div className="plot-drag-overlay">
+                        {handleBoxes.title && (
                           <div
-                            className="cb-resize-knob top"
-                            onPointerDown={(e) => startResizeColorbar('top', e)}
-                            title={lang === 'kr' ? '드래그하여 막대 길이 조절' : 'Drag to resize colorbar height'}
-                          />
+                            className={`plot-drag-handle ${selectedEl === 'title' ? 'selected' : ''}`}
+                            style={{
+                              left: handleBoxes.title.left - 5,
+                              top: handleBoxes.title.top - 4,
+                              width: handleBoxes.title.width + 10,
+                              height: handleBoxes.title.height + 8,
+                            }}
+                            onPointerDown={(e) => startDragElement('title', e)}
+                            title={lang === 'kr' ? '클릭하여 글씨 크기 편집 · 드래그하여 이동' : 'Click to edit font size · Drag to move'}
+                          >
+                            {selectedEl === 'title' && (
+                              <span className="drag-tag">{lang === 'kr' ? '제목 · 편집 중' : 'Title · Editing'}</span>
+                            )}
+                          </div>
+                        )}
+                        {handleBoxes.colorbar && (
                           <div
-                            className="cb-resize-knob bottom"
-                            onPointerDown={(e) => startResizeColorbar('bottom', e)}
-                            title={lang === 'kr' ? '드래그하여 막대 길이 조절' : 'Drag to resize colorbar height'}
-                          />
-                        </div>
-                      )}
+                            className={`plot-drag-handle colorbar-handle ${selectedEl === 'colorbar' ? 'selected' : ''}`}
+                            style={{
+                              left: handleBoxes.colorbar.left - 4,
+                              top: handleBoxes.colorbar.top - 4,
+                              width: handleBoxes.colorbar.width + 8,
+                              height: handleBoxes.colorbar.height + 8,
+                            }}
+                            onPointerDown={(e) => startDragElement('colorbar', e)}
+                            title={lang === 'kr' ? '클릭하여 길이·두께·글씨 편집 · 드래그하여 이동' : 'Click to edit length/width/font · Drag to move'}
+                          >
+                            {selectedEl === 'colorbar' && (
+                              <span className="drag-tag">{lang === 'kr' ? '막대 · 편집 중' : 'Bar · Editing'}</span>
+                            )}
+                            <div
+                              className="cb-resize-knob top"
+                              onPointerDown={(e) => startResizeColorbar('top', e)}
+                              title={lang === 'kr' ? '드래그하여 막대 길이 조절' : 'Drag to resize colorbar height'}
+                            />
+                            <div
+                              className="cb-resize-knob bottom"
+                              onPointerDown={(e) => startResizeColorbar('bottom', e)}
+                              title={lang === 'kr' ? '드래그하여 막대 길이 조절' : 'Drag to resize colorbar height'}
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </>
