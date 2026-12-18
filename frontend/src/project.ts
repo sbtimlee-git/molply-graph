@@ -112,6 +112,7 @@ export function equationParams(eq: string): string[] {
 
 export type EditorBlankMode = 'none' | 'row' | 'mean'
 export type EditorDataMode = 'raw' | 'blank_sub' | 'pct'
+export type EditorPctScope = 'col' | 'group'
 
 export interface Project {
   version: 2
@@ -138,6 +139,7 @@ export interface Project {
   blankMode?: EditorBlankMode
   editorDataMode?: EditorDataMode
   pctRefRow?: 'auto' | number // 0-indexed row used as 100% baseline in 'pct' mode ('auto' picks higher of top/bottom)
+  pctNormScope?: EditorPctScope // 'col' = each column's ref cell is 100%, 'group' = data set mean is 100%
   excluded: string[] // "row:col" keys (col = index into a row array)
   model: string
   xTransform: XTransform
@@ -313,13 +315,18 @@ export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): stri
     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : globalCtrl
   })
 
+  const scope: EditorPctScope = p.pctNormScope ?? 'col'
+
   return p.rows.map((row, r) =>
     row.map((cell, c) => {
       if (!isYValueCol(c)) return cell
       const v = subNum[r][c]
       if (v === null) return ''
       const g = Math.floor((c - 1) / k)
-      const base = groupCtrl[g]
+      const colBase = subNum[ctrlR]?.[c]
+      const base = scope === 'col' && colBase !== null && colBase !== undefined && colBase !== 0
+        ? colBase
+        : groupCtrl[g]
       if (base === null || base === undefined || base === 0) return ''
       return Number(((v / base) * 100).toFixed(2)).toString()
     }),

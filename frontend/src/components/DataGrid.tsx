@@ -170,7 +170,7 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
           ))}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
-          {dataMode === 'pct' && (
+          {dataMode === 'pct' && (<>
             <label className="editor-blank-sel" title={lang === 'kr' ? '% 정규화(100%) 기준 행 선택' : 'Select baseline row for 100% normalization'}>
               {lang === 'kr' ? '100% 기준' : '100% ref'}
               <select
@@ -193,7 +193,16 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
                 })}
               </select>
             </label>
-          )}
+            <label className="editor-blank-sel" title={lang === 'kr' ? '열별(각 열 기준 행 = 100%) 또는 세트 평균 기준 선택' : 'Normalize each column individually or by data-set mean'}>
+              <select
+                value={p.pctNormScope ?? 'col'}
+                onChange={(e) => onChange({ ...p, pctNormScope: e.target.value as 'col' | 'group' })}
+              >
+                <option value="col">{lang === 'kr' ? '열별 (각 100%)' : 'Per column (100%)'}</option>
+                <option value="group">{lang === 'kr' ? '세트 평균 (100%)' : 'Group mean (100%)'}</option>
+              </select>
+            </label>
+          </>)}
           <label className="editor-blank-sel">
             Blank
             <select value={blankMode} onChange={(e) => setBlankMode(e.target.value as EditorBlankMode)}>
