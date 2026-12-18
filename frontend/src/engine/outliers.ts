@@ -31,9 +31,9 @@ interface SensitivityParams {
 }
 
 const PARAMS: Record<OutlierSensitivity, SensitivityParams> = {
-  sensitive: { dixon3: 0.80, grubbsAlpha: 0.10, modZ: 2.8, minRelDiff: 0.04, spatialJump: 20 },
-  standard:  { dixon3: 0.86, grubbsAlpha: 0.05, modZ: 3.5, minRelDiff: 0.05, spatialJump: 28 },
-  strict:    { dixon3: 0.941, grubbsAlpha: 0.01, modZ: 4.2, minRelDiff: 0.08, spatialJump: 38 },
+  sensitive: { dixon3: 0.75, grubbsAlpha: 0.10, modZ: 2.8, minRelDiff: 0.08, spatialJump: 20 },
+  standard:  { dixon3: 0.80, grubbsAlpha: 0.05, modZ: 3.5, minRelDiff: 0.12, spatialJump: 28 },
+  strict:    { dixon3: 0.90, grubbsAlpha: 0.01, modZ: 4.2, minRelDiff: 0.18, spatialJump: 38 },
 }
 
 function median(arr: number[]): number {

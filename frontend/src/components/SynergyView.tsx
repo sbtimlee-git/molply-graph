@@ -20,9 +20,9 @@ const BASE_3D_DIST = Math.hypot(BASE_3D_EYE.x, BASE_3D_EYE.y, BASE_3D_EYE.z)
 
 function compute3dChrome(scaleZ: number, camZoom: number) {
   const zClamped = Math.max(0.35, Math.min(2.2, camZoom))
-  const cbLen = Math.max(0.20, Math.min(0.78, 0.42 * (scaleZ / 0.7) * Math.pow(zClamped, 0.75)))
-  const cbX = Math.max(0.68, Math.min(0.90, 0.58 + 0.25 * Math.min(zClamped, 1.25)))
-  const titleY = Math.max(0.76, Math.min(0.97, 0.62 + 0.31 * Math.min(zClamped, 1.15)))
+  const cbLen = Math.max(0.18, Math.min(0.75, 0.36 * (scaleZ / 0.7) * Math.pow(zClamped, 0.75)))
+  const cbX = Math.max(0.64, Math.min(0.88, 0.54 + 0.22 * Math.min(zClamped, 1.3)))
+  const titleY = Math.max(0.68, Math.min(0.96, 0.55 + 0.27 * Math.min(zClamped, 1.35)))
   return { cbLen, cbX, titleY }
 }
 
