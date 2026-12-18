@@ -23,10 +23,10 @@ const BASE_3D_DIST = Math.hypot(BASE_3D_EYE.x, BASE_3D_EYE.y, BASE_3D_EYE.z)
 function compute3dChrome(scaleZ: number, camZoom: number) {
   const zClamped = Math.max(0.35, Math.min(2.2, camZoom))
   const cbLen = Math.max(0.18, Math.min(0.75, 0.36 * (scaleZ / 0.7) * Math.pow(zClamped, 0.75)))
-  // Snug right beside the 3D surface box
-  const cbX = Math.max(0.56, Math.min(0.82, 0.45 + 0.19 * Math.min(zClamped, 1.35)))
+  // Snug right beside the right corner of the 3D surface box with zero overlap
+  const cbX = Math.max(0.62, Math.min(0.88, 0.56 + 0.19 * Math.min(zClamped, 1.35)))
   const cbY = 0.48
-  const titleX = 0.39
+  const titleX = 0.45
   const titleY = Math.max(0.68, Math.min(0.96, 0.57 + 0.27 * Math.min(zClamped, 1.35)))
   return { cbLen, cbX, cbY, titleX, titleY }
 }
@@ -633,7 +633,7 @@ export function SynergyView({
         uirevision: 'synergy-3d-cam',
         hoverlabel: { align: 'left' },
         scene: {
-          domain: { x: [0, 0.78], y: [0.02, 0.92] },
+          domain: { x: [0.06, 0.84], y: [0.02, 0.92] },
           aspectmode: 'manual',
           aspectratio: { x: scaleX, y: scaleY, z: scaleZ },
           xaxis: { title: { text: `${state.drugCol} (${state.colUnit})` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
@@ -641,7 +641,7 @@ export function SynergyView({
           zaxis: { title: { text: 'Synergy (%)' }, ...(zRange ? { range: zRange } : {}) },
           camera: activeCam,
         },
-        margin: { l: 4, r: 8, t: 24, b: 4 },
+        margin: { l: 10, r: 8, t: 24, b: 4 },
         paper_bgcolor: '#ffffff',
       }, { responsive: true, displaylogo: false }).then(() => requestAnimationFrame(measureHandles))
 
