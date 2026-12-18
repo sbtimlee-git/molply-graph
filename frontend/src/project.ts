@@ -137,6 +137,7 @@ export interface Project {
   blanks?: string[] // optional per-row blank values (shown as rightmost column)
   blankMode?: EditorBlankMode
   editorDataMode?: EditorDataMode
+  pctRefRow?: 'auto' | number // 0-indexed row used as 100% baseline in 'pct' mode ('auto' picks higher of top/bottom)
   excluded: string[] // "row:col" keys (col = index into a row array)
   model: string
   xTransform: XTransform
@@ -208,6 +209,52 @@ export function parseCell(s: string): Num {
   return Number.isFinite(v) ? v : null
 }
 
+/** Pick the higher of top vs bottom non-empty row for automatic 100% normalization. */
+function autoPickRefRow(subNum: (number | null)[][]): number {
+  const rowMean = (r: number): number | null => {
+    const vals = (subNum[r] ?? []).filter((v): v is number => v !== null && Number.isFinite(v))
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null
+  }
+  let firstR = -1
+  let lastR = -1
+  for (let r = 0; r < subNum.length; r++) {
+    if (rowMean(r) !== null) {
+      if (firstR < 0) firstR = r
+      lastR = r
+    }
+  }
+  if (firstR < 0) return 0
+  if (firstR === lastR) return firstR
+  const mFirst = rowMean(firstR) ?? -Infinity
+  const mLast = rowMean(lastR) ?? -Infinity
+  return mLast > mFirst ? lastR : firstR
+}
+
+/** Return both the auto-detected 100% reference row and the currently active reference row. */
+export function resolveEditorPctRefRow(p: Project): { autoRow: number; activeRow: number } {
+  const R = p.rows.length
+  const k = subcolCount(p)
+  const bMode = p.blankMode ?? 'none'
+  const bVals = Array.from({ length: R }, (_, r) => parseCell(p.blanks?.[r] ?? ''))
+  const validB = bVals.filter((v): v is number => v !== null)
+  const meanB = validB.length ? validB.reduce((a, b) => a + b, 0) / validB.length : 0
+  const isYValueCol = (c: number) => (c === 0 ? false : p.format === 'replicates' ? true : (c - 1) % k === 0)
+  const subNum: (number | null)[][] = p.rows.map((row, r) => {
+    const b = bMode === 'row' ? (bVals[r] ?? meanB) : bMode === 'mean' ? meanB : 0
+    return row.map((cell, c) => {
+      if (!isYValueCol(c)) return null
+      const v = parseCell(cell)
+      return v === null ? null : v - b
+    })
+  })
+  const autoRow = autoPickRefRow(subNum)
+  const activeRow =
+    typeof p.pctRefRow === 'number' && p.pctRefRow >= 0 && p.pctRefRow < R
+      ? p.pctRefRow
+      : autoRow
+  return { autoRow, activeRow }
+}
+
 /**
  * Compute derived Editor rows for 'blank_sub' (Raw - Blank) or 'pct' (% normalized to control row = 100%).
  * Keeps raw cells & blank values completely non-destructive.
@@ -246,12 +293,12 @@ export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): stri
     )
   }
 
-  // mode === 'pct': normalize each data set to its control row (X == 0 if present, else row 0) = 100%
-  let ctrlR = 0
-  if (p.tableType === 'xy') {
-    const zIdx = p.rows.findIndex((row) => parseCell(row[0] ?? '') === 0)
-    if (zIdx >= 0) ctrlR = zIdx
-  }
+  // mode === 'pct': normalize each data set to chosen ref row (auto = higher of top/bottom row) = 100%
+  const autoRow = autoPickRefRow(subNum)
+  const ctrlR =
+    typeof p.pctRefRow === 'number' && p.pctRefRow >= 0 && p.pctRefRow < R
+      ? p.pctRefRow
+      : autoRow
   const allCtrl = (subNum[ctrlR] ?? []).filter((v): v is number => v !== null && v !== 0)
   const globalCtrl = allCtrl.length ? allCtrl.reduce((a, b) => a + b, 0) / allCtrl.length : null
 

@@ -1,6 +1,6 @@
 import { useMemo, useRef, type ClipboardEvent } from 'react'
 import {
-  colIndex, computeEditorDerivedRows, defaultGroupName, subcolCount, subcolLabels,
+  colIndex, computeEditorDerivedRows, defaultGroupName, resolveEditorPctRefRow, subcolCount, subcolLabels,
   type EditorBlankMode, type EditorDataMode, type Project,
 } from '../project'
 import { handleGridKeyNav } from '../utils/gridNav'
@@ -33,6 +33,10 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
 
   const derivedRows = useMemo(
     () => (dataMode === 'raw' ? p.rows : computeEditorDerivedRows(p, dataMode)),
+    [p, dataMode],
+  )
+  const pctRef = useMemo(
+    () => (dataMode === 'pct' ? resolveEditorPctRefRow(p) : { autoRow: 0, activeRow: 0 }),
     [p, dataMode],
   )
 
@@ -165,14 +169,40 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
             </button>
           ))}
         </div>
-        <label className="editor-blank-sel">
-          Blank
-          <select value={blankMode} onChange={(e) => setBlankMode(e.target.value as EditorBlankMode)}>
-            <option value="none">{lang === 'kr' ? '없음' : 'None'}</option>
-            <option value="row">{lang === 'kr' ? '행별 Blank 열' : 'Per-row col'}</option>
-            <option value="mean">{lang === 'kr' ? 'Blank 평균' : 'Mean of blanks'}</option>
-          </select>
-        </label>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+          {dataMode === 'pct' && (
+            <label className="editor-blank-sel" title={lang === 'kr' ? '% 정규화(100%) 기준 행 선택' : 'Select baseline row for 100% normalization'}>
+              {lang === 'kr' ? '100% 기준' : '100% ref'}
+              <select
+                value={typeof p.pctRefRow === 'number' ? String(p.pctRefRow) : 'auto'}
+                onChange={(e) => {
+                  const v = e.target.value
+                  onChange({ ...p, pctRefRow: v === 'auto' ? 'auto' : Number(v) })
+                }}
+              >
+                <option value="auto">
+                  {lang === 'kr' ? `자동 (Row ${pctRef.autoRow + 1})` : `Auto (Row ${pctRef.autoRow + 1})`}
+                </option>
+                {p.rows.map((row, ri) => {
+                  const xTxt = !column && row[0]?.trim() ? ` (${row[0].trim()})` : ''
+                  return (
+                    <option key={ri} value={String(ri)}>
+                      Row {ri + 1}{xTxt}
+                    </option>
+                  )
+                })}
+              </select>
+            </label>
+          )}
+          <label className="editor-blank-sel">
+            Blank
+            <select value={blankMode} onChange={(e) => setBlankMode(e.target.value as EditorBlankMode)}>
+              <option value="none">{lang === 'kr' ? '없음' : 'None'}</option>
+              <option value="row">{lang === 'kr' ? '행별 Blank 열' : 'Per-row col'}</option>
+              <option value="mean">{lang === 'kr' ? 'Blank 평균' : 'Mean of blanks'}</option>
+            </select>
+          </label>
+        </div>
       </div>
 
       <table ref={tableRef} className="grid">
@@ -205,24 +235,29 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
           </tr>}
         </thead>
         <tbody>
-          {p.rows.map((_, r) => (
-            <tr key={r}>
-              <td className="rownum">{r + 1}</td>
-              {!column && cellInput(r, 0, true)}
-              {p.groups.map((_, g) => labels.map((_, s) => cellInput(r, colIndex(p, g, s), false)))}
-              {showBlankCol && dataMode === 'raw' && (
-                <td className="blank-cell setstart">
-                  <input
-                    data-nav={`${r}:${width}`}
-                    value={p.blanks?.[r] ?? ''}
-                    placeholder="blank"
-                    onChange={(e) => setBlankCell(r, e.target.value)}
-                    onKeyDown={(e) => handleGridKeyNav(e, tableRef.current, r, width)}
-                  />
+          {p.rows.map((_, r) => {
+            const isRef = dataMode === 'pct' && r === pctRef.activeRow
+            return (
+              <tr key={r} className={isRef ? 'ref-row' : undefined}>
+                <td className="rownum" title={isRef ? '100% baseline row' : undefined}>
+                  {r + 1}{isRef ? ' ★' : ''}
                 </td>
-              )}
-            </tr>
-          ))}
+                {!column && cellInput(r, 0, true)}
+                {p.groups.map((_, g) => labels.map((_, s) => cellInput(r, colIndex(p, g, s), false)))}
+                {showBlankCol && dataMode === 'raw' && (
+                  <td className="blank-cell setstart">
+                    <input
+                      data-nav={`${r}:${width}`}
+                      value={p.blanks?.[r] ?? ''}
+                      placeholder="blank"
+                      onChange={(e) => setBlankCell(r, e.target.value)}
+                      onKeyDown={(e) => handleGridKeyNav(e, tableRef.current, r, width)}
+                    />
+                  </td>
+                )}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
       <div className="grid-actions">

@@ -51,6 +51,8 @@ button:disabled { opacity: .45; cursor: default; }
 .grid th.blank-hd { background: #fef3c7; color: #92400e; font-size: 11.5px; padding: 4px 6px; text-align: center; }
 .grid td.blank-cell { background: #fffbeb; }
 .grid td.readonly-cell { text-align: right; padding: 5px 6px; font-variant-numeric: tabular-nums; color: #334155; background: #fafbfd; }
+.grid tr.ref-row td.rownum { background: #dcfce7; color: #166534; font-weight: 800; }
+.grid tr.ref-row td.readonly-cell { background: #f0fdf4; font-weight: 600; }
 .editor-step-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .editor-blank-sel { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: #475569; }
 .editor-blank-sel select { padding: 3px 6px; font-size: 12px; }
@@ -314,6 +316,7 @@ button.primary:hover:not(:disabled) { color: #fff; filter: brightness(1.1); }
 .blank-tip { font-size: 11.5px; color: #64748b; font-weight: 400; }
 .preview-grid td { cursor: cell; text-align: right; color: #334155; }
 .preview-grid td.pg-sel { background: #dbeafe; color: #0f172a; font-weight: 600; }
+.preview-grid td.pg-sel-alt { background: #e0e7ff; color: #0f172a; font-weight: 600; }
 .preview-grid td.pg-blank { background: #fef3c7; color: #92400e; font-weight: 600; }
 .preview-grid td.pg-header { background: #dcfce7; color: #166534; font-weight: 700; }
 .preview-grid td.pg-xcol { background: #fff6d8; color: #713f12; font-weight: 600; }

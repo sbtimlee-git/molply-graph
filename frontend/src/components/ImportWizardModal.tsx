@@ -317,7 +317,9 @@ export function ImportWizardModal(props: Props) {
                 />
               </label>
               <label>
-                Cols / set
+                {transpose
+                  ? (lang === 'kr' ? '세트당 행 수 (Rows/set)' : 'Rows / set')
+                  : (lang === 'kr' ? '세트당 열 수 (Cols/set)' : 'Cols / set')}
                 <input
                   type="number"
                   min={1}
@@ -334,7 +336,7 @@ export function ImportWizardModal(props: Props) {
                   checked={firstRowIsHeader}
                   onChange={(e) => setFirstRowIsHeader(e.target.checked)}
                 />
-                First row = header
+                {transpose ? 'First col = header' : 'First row = header'}
               </label>
               {tableType !== 'column' && (
                 <label className="check">
@@ -343,7 +345,7 @@ export function ImportWizardModal(props: Props) {
                     checked={firstColIsX}
                     onChange={(e) => setFirstColIsX(e.target.checked)}
                   />
-                  First col = {tableType === 'xy' ? 'X' : 'Row title'}
+                  {transpose ? 'First row' : 'First col'} = {tableType === 'xy' ? 'X' : 'Row title'}
                 </label>
               )}
             </div>
@@ -484,8 +486,24 @@ export function ImportWizardModal(props: Props) {
                           const isBlankCell =
                             (blank.kind === 'col' && c === blank.index && inRow) ||
                             (blank.kind === 'row' && r === blank.index && c >= normRect.c1 && c <= normRect.c2)
-                          const isHdrCell = inSel && !isBlankCell && mode === 'editor' && firstRowIsHeader && r === normRect.r1
-                          const isXCell = inSel && !isBlankCell && !isHdrCell && mode === 'editor' && tableType !== 'column' && firstColIsX && c === normRect.c1
+                          const isHdrCell =
+                            inSel && !isBlankCell && mode === 'editor' && firstRowIsHeader &&
+                            (transpose ? c === normRect.c1 : r === normRect.r1)
+                          const isXCell =
+                            inSel && !isBlankCell && !isHdrCell && mode === 'editor' && tableType !== 'column' && firstColIsX &&
+                            (transpose ? r === normRect.r1 : c === normRect.c1)
+                          let altGroup = false
+                          if (inSel && !isBlankCell && !isHdrCell && !isXCell && mode === 'editor' && groups > 1) {
+                            const kEff = format === 'replicates' ? Math.max(1, replicates) : 3
+                            const xOff = tableType !== 'column' && firstColIsX ? 1 : 0
+                            const axisPos = transpose ? (r - normRect.r1) : (c - normRect.c1)
+                            const blankBefore =
+                              transpose
+                                ? (blank.kind === 'row' && blank.index >= normRect.r1 && blank.index < r ? 1 : 0)
+                                : (blank.kind === 'col' && blank.index >= normRect.c1 && blank.index < c ? 1 : 0)
+                            const gIdx = Math.floor(Math.max(0, axisPos - blankBefore - xOff) / kEff)
+                            altGroup = gIdx % 2 === 1
+                          }
                           const cls = isBlankCell
                             ? 'pg-blank'
                             : isHdrCell
@@ -493,7 +511,7 @@ export function ImportWizardModal(props: Props) {
                               : isXCell
                                 ? 'pg-xcol'
                                 : inSel
-                                  ? 'pg-sel'
+                                  ? (altGroup ? 'pg-sel-alt' : 'pg-sel')
                                   : ''
                           const val = sheet.grid[r]?.[c] ?? ''
                           return (
