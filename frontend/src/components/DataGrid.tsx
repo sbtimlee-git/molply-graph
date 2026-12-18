@@ -1,6 +1,7 @@
 import { useRef, type ClipboardEvent } from 'react'
 import { colIndex, defaultGroupName, subcolCount, subcolLabels, type Project } from '../project'
 import { handleGridKeyNav } from '../utils/gridNav'
+import { useI18n } from '../i18n'
 
 interface Props {
   project: Project
@@ -14,6 +15,7 @@ interface Props {
  * exclude/include it.
  */
 export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
+  const { t } = useI18n()
   const tableRef = useRef<HTMLTableElement>(null)
   const excluded = new Set(p.excluded)
   const k = subcolCount(p)
@@ -147,7 +149,7 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
       <div className="grid-actions">
         <button onClick={addRow}>+ Row</button>
         <button onClick={removeRow}>− Row</button>
-        <span className="hint">Paste from Excel into any cell · right-click a value to exclude it</span>
+        <span className="hint">{t('pasteHintEditor')}</span>
       </div>
     </div>
   )

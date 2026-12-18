@@ -508,3 +508,64 @@ export async function exportSvgAs(svg: string, width: number, height: number, fo
   await svg2pdf(svgEl, pdf, { x: 0, y: 0, width: ptW, height: ptH })
   return pdf.output('blob')
 }
+
+/** Strip outer opaque white background rectangle from an SVG so it renders transparently. */
+export function stripSvgBackground(svg: string): string {
+  return svg.replace(
+    /<rect\s+width="100%"\s+height="100%"\s+fill="(?:white|#fff|#ffffff)"\s*\/>/i,
+    '',
+  )
+}
+
+/** Rasterize an SVG string to a 300 DPI transparent-background PNG Blob. */
+export async function svgToTransparentPngBlob(
+  svg: string,
+  width: number,
+  height: number,
+  dpi = 300,
+): Promise<Blob> {
+  const transparentSvg = stripSvgBackground(svg)
+  const scale = Math.max(1, dpi / 96)
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(width * scale)
+  canvas.height = Math.round(height * scale)
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  const url = URL.createObjectURL(new Blob([transparentSvg], { type: 'image/svg+xml;charset=utf-8' }))
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('Failed to rasterize SVG'))
+      el.src = url
+    })
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Transparent PNG export failed'))), 'image/png'),
+    )
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+/** Write a PNG Blob directly to the system clipboard. */
+export async function copyPngBlobToClipboard(blob: Blob): Promise<void> {
+  if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
+    throw new Error('Clipboard image copy is not supported in this browser (HTTPS required).')
+  }
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+}
+
+/** Render an SVG string with a transparent background and copy the PNG to the clipboard. */
+export async function copySvgToClipboard(svg: string, width?: number, height?: number, dpi = 300): Promise<void> {
+  let w = width
+  let h = height
+  if (!w || !h) {
+    const mw = svg.match(/\bwidth="([\d.]+)"/)
+    const mh = svg.match(/\bheight="([\d.]+)"/)
+    w = mw ? Number(mw[1]) : 640
+    h = mh ? Number(mh[1]) : 460
+  }
+  const blob = await svgToTransparentPngBlob(svg, w, h, dpi)
+  await copyPngBlobToClipboard(blob)
+}

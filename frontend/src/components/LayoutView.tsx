@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type AnalysisResult, type ExportFormat, type GroupResult } from '../api'
+import { copySvgToClipboard } from '../engine/export'
+import { useI18n } from '../i18n'
 import {
   alignStyle, buildGroupsRequest, buildRequest, panelToExport, sampleLayoutPanels,
   type LayoutPanel, type LayoutState, type Project,
@@ -26,8 +28,10 @@ function panelLetter(index: number, style: LayoutState['labelStyle']): string {
 type CachedRes = { kind: 'xy'; data: AnalysisResult } | { kind: 'groups'; data: GroupResult } | { kind: 'err'; msg: string }
 
 export function LayoutView({ layout, onChange, onAddCurrent, onEditPanel, onExportDownload, onError }: Props) {
+  const { t } = useI18n()
   const [cache, setCache] = useState<Record<string, CachedRes>>({})
   const [exporting, setExporting] = useState(false)
+  const [copiedFlash, setCopiedFlash] = useState(false)
 
   // Compute analysis results for any panels not yet in cache
   useEffect(() => {
@@ -77,34 +81,53 @@ export function LayoutView({ layout, onChange, onAddCurrent, onEditPanel, onExpo
     onChange({ ...layout, panels })
   }
 
+  const buildLayoutExportPayload = (format: ExportFormat) => {
+    const panels = layout.panels.map((panel, idx) => {
+      const c = cache[panel.id]
+      const seriesNames = c && c.kind !== 'err'
+        ? c.data.series.map((s) => s.name)
+        : panel.project.groups
+      const exp = panelToExport(panel, seriesNames)
+      if (panel.label) exp.label = panel.label
+      else exp.label = panelLetter(idx, layout.labelStyle) || ''
+      return exp
+    })
+    return {
+      panels,
+      layout: {
+        cols: layout.cols,
+        panel_width: layout.panelWidth,
+        panel_height: layout.panelHeight,
+        label_style: layout.labelStyle,
+        title: layout.title,
+        dpi: 300,
+      },
+      format,
+    }
+  }
+
   const exportFigure = async (format: ExportFormat) => {
     if (!layout.panels.length) return
     setExporting(true)
     try {
-      const panels = layout.panels.map((panel, idx) => {
-        const c = cache[panel.id]
-        const seriesNames = c && c.kind !== 'err'
-          ? c.data.series.map((s) => s.name)
-          : panel.project.groups
-        const exp = panelToExport(panel, seriesNames)
-        if (panel.label) exp.label = panel.label
-        else exp.label = panelLetter(idx, layout.labelStyle) || ''
-        return exp
-      })
-      const blob = await api.exportLayout({
-        panels,
-        layout: {
-          cols: layout.cols,
-          panel_width: layout.panelWidth,
-          panel_height: layout.panelHeight,
-          label_style: layout.labelStyle,
-          title: layout.title,
-          dpi: 300,
-        },
-        format,
-      })
+      const blob = await api.exportLayout(buildLayoutExportPayload(format))
       const base = (layout.title || 'figure').replace(/[^a-z0-9_-]+/gi, '_')
       onExportDownload(blob, `${base}.${format}`)
+    } catch (e) {
+      onError((e as Error).message)
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const copyFigure = async () => {
+    if (!layout.panels.length) return
+    setExporting(true)
+    try {
+      const svgBlob = await api.exportLayout(buildLayoutExportPayload('svg'))
+      await copySvgToClipboard(await svgBlob.text(), undefined, undefined, 300)
+      setCopiedFlash(true)
+      setTimeout(() => setCopiedFlash(false), 1600)
     } catch (e) {
       onError((e as Error).message)
     } finally {
@@ -116,13 +139,13 @@ export function LayoutView({ layout, onChange, onAddCurrent, onEditPanel, onExpo
     <div className="layout-page">
       <div className="layout-bar">
         <label>
-          Columns
+          {t('columns')}
           <select value={layout.cols} onChange={(e) => setField('cols', +e.target.value)}>
             {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} col{n > 1 ? 's' : ''}</option>)}
           </select>
         </label>
         <label>
-          Labels
+          {t('labels')}
           <select value={layout.labelStyle} onChange={(e) => setField('labelStyle', e.target.value as LayoutState['labelStyle'])}>
             <option value="ABC">A, B, C…</option>
             <option value="abc">a, b, c…</option>
@@ -130,12 +153,12 @@ export function LayoutView({ layout, onChange, onAddCurrent, onEditPanel, onExpo
           </select>
         </label>
         <label>
-          Figure title
+          {t('figureTitle')}
           <input value={layout.title} placeholder="Optional suptitle (e.g. Figure 1)"
             onChange={(e) => setField('title', e.target.value)} style={{ width: 210 }} />
         </label>
         <label>
-          Panel (in)
+          {t('panelIn')}
           <input type="number" min={2.5} max={10} step={0.5} value={layout.panelWidth}
             onChange={(e) => setField('panelWidth', Math.max(2.5, +e.target.value || 4.5))} style={{ width: 54 }} />
           ×
@@ -143,16 +166,19 @@ export function LayoutView({ layout, onChange, onAddCurrent, onEditPanel, onExpo
             onChange={(e) => setField('panelHeight', Math.max(2.5, +e.target.value || 3.6))} style={{ width: 54 }} />
         </label>
         <div className="layout-actions">
-          <button onClick={onAddCurrent}>+ Current graph</button>
+          <button onClick={onAddCurrent}>{t('addToLayout')}</button>
           <button onClick={() => onChange({ ...layout, cols: 2, title: layout.title || 'Figure 1', panels: sampleLayoutPanels() })}>
-            Sample 2×2 Figure
+            {t('loadSampleLayout')}
           </button>
           {layout.panels.length > 0 && (
-            <button onClick={() => onChange({ ...layout, panels: [] })}>Clear</button>
+            <button onClick={() => onChange({ ...layout, panels: [] })}>{t('clearAll')}</button>
           )}
           <span className="sep" />
+          <button disabled={!layout.panels.length || exporting} onClick={copyFigure} title={t('copyTransparentTip')}>
+            {copiedFlash ? t('copied') : t('copyGraph')}
+          </button>
           <button className="primary" disabled={!layout.panels.length || exporting} onClick={() => exportFigure('png')}>
-            {exporting ? 'Exporting…' : 'Figure PNG'}
+            {exporting ? '…' : 'PNG'}
           </button>
           <button disabled={!layout.panels.length || exporting} onClick={() => exportFigure('svg')}>SVG</button>
           <button disabled={!layout.panels.length || exporting} onClick={() => exportFigure('pdf')}>PDF</button>
@@ -164,9 +190,9 @@ export function LayoutView({ layout, onChange, onAddCurrent, onEditPanel, onExpo
           <h3>Multi-Graph Figure Layout</h3>
           <p>Compose multiple XY curves, receptor binding fits, ANOVA bar charts, and Box/Violin plots into one publication-ready Figure (300 dpi PNG, editable SVG, or PDF).</p>
           <div className="layout-empty-btns">
-            <button className="primary" onClick={onAddCurrent}>+ Add current graph</button>
+            <button className="primary" onClick={onAddCurrent}>{t('addToLayout')}</button>
             <button onClick={() => onChange({ ...layout, cols: 2, title: 'Figure 1', panels: sampleLayoutPanels() })}>
-              Load sample 2×2 Figure
+              {t('loadSampleLayout')}
             </button>
           </div>
         </div>

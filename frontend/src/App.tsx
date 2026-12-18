@@ -17,6 +17,8 @@ import {
   buildEditorProjectFromSelection, buildSynergyStateFromSelection, readClipboardTextToWorkbook, readWorkbookFile,
   type ParsedWorkbook,
 } from './engine/spreadsheetImport'
+import { copySvgToClipboard } from './engine/export'
+import { useI18n } from './i18n'
 import { ImportWizardModal } from './components/ImportWizardModal'
 import './App.css'
 
@@ -39,6 +41,7 @@ function download(blob: Blob, name: string) {
 }
 
 export default function App() {
+  const { lang, setLang, t } = useI18n()
   const [project, setProject] = useState<Project>(() =>
     blankProject({ tableType: 'xy', format: 'replicates', groups: 2, replicates: 3, rows: 8 }),
   )
@@ -51,6 +54,7 @@ export default function App() {
   const [synergyState, setSynergyState] = useState<SynergyState>(blankSynergyState)
   const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
+  const [copiedFlash, setCopiedFlash] = useState(false)
   const [pendingImport, setPendingImport] = useState<{
     workbook: ParsedWorkbook
     mode: 'editor' | 'synergy'
@@ -233,17 +237,19 @@ export default function App() {
     }
   }
 
+  const buildExportStyle = (): Style => ({
+    title: project.title, x_label: project.xLabel, y_label: project.yLabel, band: project.band, dpi: 300,
+    x_scale: graphStyle.xScale, y_scale: graphStyle.yScale,
+    x_min: parseCell(graphStyle.xMin), x_max: parseCell(graphStyle.xMax),
+    y_min: parseCell(graphStyle.yMin), y_max: parseCell(graphStyle.yMax),
+    points: graphStyle.points, marker_size: graphStyle.markerSize, line_width: graphStyle.lineWidth,
+    legend: graphStyle.legend === 'auto' ? null : graphStyle.legend === 'show',
+    series: graphStyle.series,
+  })
+
   const exportGraph = async (format: ExportFormat) => {
     try {
-      const style: Style = {
-        title: project.title, x_label: project.xLabel, y_label: project.yLabel, band: project.band, dpi: 300,
-        x_scale: graphStyle.xScale, y_scale: graphStyle.yScale,
-        x_min: parseCell(graphStyle.xMin), x_max: parseCell(graphStyle.xMax),
-        y_min: parseCell(graphStyle.yMin), y_max: parseCell(graphStyle.yMax),
-        points: graphStyle.points, marker_size: graphStyle.markerSize, line_width: graphStyle.lineWidth,
-        legend: graphStyle.legend === 'auto' ? null : graphStyle.legend === 'show',
-        series: graphStyle.series,
-      }
+      const style = buildExportStyle()
       const blob = isXY
         ? await api.export(request, style, format)
         : await api.exportGroups(
@@ -257,18 +263,36 @@ export default function App() {
     }
   }
 
+  const copyGraph = async () => {
+    try {
+      const style = buildExportStyle()
+      const svgBlob = isXY
+        ? await api.export(request, style, 'svg')
+        : await api.exportGroups(
+          groupsRequest,
+          { ...style, x_min: null, x_max: null, points: project.showPoints ? 'individual' : 'mean', x_rotation: project.xRotation },
+          'svg',
+        )
+      await copySvgToClipboard(await svgBlob.text(), undefined, undefined, 300)
+      setCopiedFlash(true)
+      setTimeout(() => setCopiedFlash(false), 1600)
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
   const exportResults = () => {
     if (!isXY) {
       if (!gresult) return
       const q = (v: unknown) => (typeof v === 'string' && /[",]/.test(v) ? `"${v.replace(/"/g, '""')}"` : String(v ?? ''))
       const lines: string[] = []
-      const t = gresult.test
-      if (t && !t.error) {
-        lines.push(q(t.name))
-        t.rows.forEach(([k, v]) => lines.push([q(k), q(v)].join(',')))
-        if (t.comparisons.length) {
+      const tRes = gresult.test
+      if (tRes && !tRes.error) {
+        lines.push(q(tRes.name))
+        tRes.rows.forEach(([k, v]) => lines.push([q(k), q(v)].join(',')))
+        if (tRes.comparisons.length) {
           lines.push('', ['Comparison', 'Row', 'Mean diff', 'CI low', 'CI high', 'Adjusted P', 'Summary'].join(','))
-          t.comparisons.forEach((c) =>
+          tRes.comparisons.forEach((c) =>
             lines.push([q(`${c.a} vs ${c.b}`), q(c.row_label ?? ''), c.diff, c.ci_low, c.ci_high, c.p, c.stars].map(q).join(',')))
         }
         lines.push('')
@@ -299,35 +323,31 @@ export default function App() {
       {dragOver && (
         <div className="drop-overlay">
           <div className="drop-overlay-box">
-            <strong>Excel (.xlsx) / CSV 파일을 여기에 놓으세요</strong>
-            <span>
-              {view === 'synergy'
-                ? 'Synergy 모드: 시트 선택(Replicate 추가) 및 데이터 영역 미리보기가 열립니다'
-                : 'Editor 모드: 시트 선택, Input Data 형식 확인 및 영역 미리보기가 열립니다'}
-            </span>
+            <strong>{t('dropTitle')}</strong>
+            <span>{view === 'synergy' ? t('dropSubSynergy') : t('dropSubEditor')}</span>
           </div>
         </div>
       )}
       <header className="toolbar">
         <div className="brand">MolPly-Graph</div>
         <div className="view-tabs" role="tablist">
-          <button className={view === 'editor' ? 'active' : ''} onClick={() => setView('editor')}>Editor</button>
+          <button className={view === 'editor' ? 'active' : ''} onClick={() => setView('editor')}>{t('navEditor')}</button>
           <button className={view === 'layout' ? 'active' : ''} onClick={() => setView('layout')}>
-            Layout{layoutState.panels.length ? ` (${layoutState.panels.length})` : ''}
+            {t('navLayout')}{layoutState.panels.length ? ` (${layoutState.panels.length})` : ''}
           </button>
-          <button className={view === 'synergy' ? 'active' : ''} onClick={() => setView('synergy')}>Synergy</button>
+          <button className={view === 'synergy' ? 'active' : ''} onClick={() => setView('synergy')}>{t('navSynergy')}</button>
         </div>
 
         <section>
-          <label>File</label>
+          <label>{t('file')}</label>
           <button onClick={() => {
-            const t = project.tableType
-            loadSample(blankProject(t === 'column'
-              ? { tableType: t, format: 'replicates', groups: 3, replicates: 1, rows: 6 }
-              : { tableType: t, format: 'replicates', groups: 2, replicates: 3, rows: t === 'grouped' ? 3 : 8 }))
+            const tt = project.tableType
+            loadSample(blankProject(tt === 'column'
+              ? { tableType: tt, format: 'replicates', groups: 3, replicates: 1, rows: 6 }
+              : { tableType: tt, format: 'replicates', groups: 2, replicates: 3, rows: tt === 'grouped' ? 3 : 8 }))
             setView('editor')
           }}>
-            New table
+            {t('newTable')}
           </button>
           <select value="" title="Load example data" onChange={(e) => {
             if (e.target.value === 'rep') loadSample(sampleProject())
@@ -338,7 +358,7 @@ export default function App() {
             if (e.target.value === 'grp') loadSample(sampleGroupedProject())
             setView('editor')
           }}>
-            <option value="" disabled>Sample…</option>
+            <option value="" disabled>{t('sampleEllipsis')}</option>
             <option value="rep">XY: replicates (dose–response)</option>
             <option value="sum">XY: Mean, SD, N</option>
             <option value="bind">XY: receptor binding (saturation)</option>
@@ -346,14 +366,14 @@ export default function App() {
             <option value="col">Column: one-way ANOVA</option>
             <option value="grp">Grouped: two-way ANOVA</option>
           </select>
-          <button onClick={() => fileRef.current?.click()}>Import CSV/XLSX</button>
-          <button onClick={() => projRef.current?.click()}>Open project</button>
+          <button onClick={() => fileRef.current?.click()}>{t('importCsvXlsx')}</button>
+          <button onClick={() => projRef.current?.click()}>{t('openProject')}</button>
           <button
             onClick={() =>
               download(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), 'project.molply-graph.json')
             }
           >
-            Save project
+            {t('saveProject')}
           </button>
           <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) openData(f); e.target.value = '' }} />
@@ -479,16 +499,24 @@ export default function App() {
         </section>
 
         <section>
-          <label>Export</label>
+          <label>{t('export')}</label>
+          <button onClick={copyGraph} title={t('copyTransparentTip')}>
+            {copiedFlash ? t('copied') : t('copyGraph')}
+          </button>
           <button onClick={() => exportGraph('png')}>PNG</button>
           <button onClick={() => exportGraph('svg')}>SVG</button>
           <button onClick={() => exportGraph('pdf')}>PDF</button>
-          <button onClick={exportResults} disabled={isXY ? !result || project.model === 'none' : !gresult}>Results CSV</button>
+          <button onClick={exportResults} disabled={isXY ? !result || project.model === 'none' : !gresult}>{t('resultsCsv')}</button>
           <button className="layout-add" onClick={addCurrentToLayout} title="Add current graph as a panel in Multi-Graph Layout">
-            {addedFlash ? 'Added ✓' : '+ Layout'}
+            {addedFlash ? t('addedToLayout') : t('addToLayout')}
           </button>
         </section>
         </>)}
+
+        <div className="lang-toggle view-tabs" role="group" aria-label="Language">
+          <button type="button" className={lang === 'kr' ? 'active' : ''} onClick={() => setLang('kr')}>KR</button>
+          <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => setLang('en')}>EN</button>
+        </div>
       </header>
 
       {view === 'editor' && isXY && (project.model === 'custom' || (project.compare === 'models' && project.compareModel === 'custom')) && (
@@ -549,7 +577,7 @@ export default function App() {
       ) : (
       <main className="panes">
         <div className="pane left">
-          <h2>Data table <small>{TABLE_LABELS[project.tableType]} · {project.tableType === 'column' && project.format === 'replicates' ? 'Raw values' : FORMAT_LABELS[project.format]}</small></h2>
+          <h2>{t('dataTable')} <small>{TABLE_LABELS[project.tableType]} · {project.tableType === 'column' && project.format === 'replicates' ? 'Raw values' : FORMAT_LABELS[project.format]}</small></h2>
           <TableSetup project={project} onApply={(shape) => setProject((p) => reshape(p, shape))} />
           <DataGrid
             project={project}
@@ -565,10 +593,8 @@ export default function App() {
         <div className="pane right">
           {!graphVisible ? (
             <div className="graph-launch">
-              <h2>Create Graph</h2>
-              <p className="launch-sub">
-                왼쪽 데이터 테이블을 입력·편집한 뒤, 그래프 종류와 분석 모델을 선택하고 <b>Plot Graph</b>를 누르세요.
-              </p>
+              <h2>{t('createGraph')}</h2>
+              <p className="launch-sub">{t('createGraphSub')}</p>
               <div className="launch-form">
                 {isXY ? (<>
                   <label>
@@ -654,20 +680,20 @@ export default function App() {
                 </>)}
               </div>
               <button className="plot-btn" onClick={() => setGraphVisible(true)}>
-                Plot Graph ▶
+                {t('plotGraph')} ▶
               </button>
               <div className={`engine-pill ${engineStatus ? 'warming' : 'ready'}`}>
                 {engineStatus ? (
-                  <><span className="spinner" /> {engineStatus} (테이블 편집 중 백그라운드 준비)</>
+                  <><span className="spinner" /> {engineStatus}</>
                 ) : (
-                  <>✓ Analysis engine ready — 클릭하면 즉시 그려집니다</>
+                  <>{t('engineReady')}</>
                 )}
               </div>
             </div>
           ) : (<>
             <h2 className="graph-head">
               <span>Graph {busy && <small className="busy">updating…</small>}</span>
-              <button className="setup-btn" onClick={() => setGraphVisible(false)}>Graph setup</button>
+              <button className="setup-btn" onClick={() => setGraphVisible(false)}>{t('graphSetup')}</button>
             </h2>
             <div className="labels">
               <input placeholder="Title" value={project.title} onChange={(e) => set('title', e.target.value)} />

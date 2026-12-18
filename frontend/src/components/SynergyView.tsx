@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Plotly from 'plotly.js-dist-min'
 import type { ExportFormat } from '../api'
-import { exportSvgAs } from '../engine/export'
+import { copyPngBlobToClipboard, copySvgToClipboard, exportSvgAs } from '../engine/export'
 import {
   blankSynergyState, computeSliceDoseResponse, computeSynergy, findBestSlice, importSynergyFile,
   parsePastedSynergyBlock, renderSliceToSvg, renderSynergyToSvg,
@@ -9,6 +9,7 @@ import {
   type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
 } from '../engine/synergy'
 import { handleGridKeyNav } from '../utils/gridNav'
+import { useI18n } from '../i18n'
 
 interface Props {
   state: SynergyState
@@ -28,11 +29,13 @@ function fmt(v: number | null, dec = 2): string {
 }
 
 export function SynergyView({ state, onChange, onDownload, onError, onImportFile, onPasteBlock }: Props) {
+  const { t, lang } = useI18n()
   const [step, setStep] = useState<StepTab>('raw')
   const [plotMode, setPlotMode] = useState<PlotMode>('heatmap2d')
   const [nRows, setNRows] = useState(state.rowDoses.length)
   const [nCols, setNCols] = useState(state.colDoses.length)
   const [aggMode, setAggMode] = useState<'single' | 'average'>(() => (state.plates.length > 1 ? 'average' : 'single'))
+  const [copiedFlash, setCopiedFlash] = useState(false)
 
   // 3D Surface controls (smooth bicubic + independent X/Y/Z axis scaling)
   const [smooth3d, setSmooth3d] = useState(true)
@@ -454,6 +457,55 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
     }
   }
 
+  const copyPlot = async () => {
+    if (!hasData) return
+    try {
+      if (plotMode === 'slice' && sliceData) {
+        const { svg, width, height } = renderSliceToSvg(sliceData, sliceErr, sliceTitle)
+        await copySvgToClipboard(svg, width, height, 300)
+      } else if (plotMode === 'heatmap2d') {
+        const { svg, width, height } = renderSynergyToSvg(state, result)
+        await copySvgToClipboard(svg, width, height, 300)
+      } else if (plotRef.current) {
+        const el = plotRef.current
+        const relayoutTransparent: Record<string, unknown> = {
+          paper_bgcolor: 'rgba(0,0,0,0)',
+          plot_bgcolor: 'rgba(0,0,0,0)',
+        }
+        const relayoutRestore: Record<string, unknown> = {
+          paper_bgcolor: '#ffffff',
+          plot_bgcolor: '#ffffff',
+        }
+        if (plotMode === 'surface3d') {
+          relayoutTransparent['scene.bgcolor'] = 'rgba(0,0,0,0)'
+          relayoutRestore['scene.bgcolor'] = '#ffffff'
+        }
+        await Plotly.relayout(el, relayoutTransparent)
+        try {
+          const dataUrl = await Plotly.toImage(el, { format: 'png', width: 1200, height: 900, scale: 2 })
+          const blob = await (await fetch(dataUrl)).blob()
+          await copyPngBlobToClipboard(blob)
+        } finally {
+          await Plotly.relayout(el, relayoutRestore)
+        }
+      }
+      setCopiedFlash(true)
+      setTimeout(() => setCopiedFlash(false), 1600)
+    } catch (e) {
+      onError((e as Error).message)
+    }
+  }
+
+  const swapDrugNames = () => {
+    onChange({
+      ...state,
+      drugRow: state.drugCol,
+      rowUnit: state.colUnit,
+      drugCol: state.drugRow,
+      colUnit: state.rowUnit,
+    })
+  }
+
   const exportCsv = () => {
     const q = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const lines: string[] = []
@@ -507,33 +559,33 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
             placeholder="0.08" style={{ width: 64 }} />
         )}
         <label>
-          Grid
+          {t('grid')}
           <input type="number" min={2} max={24} value={nRows} onChange={(e) => setNRows(+e.target.value)} style={{ width: 46 }} />
           ×
           <input type="number" min={2} max={24} value={nCols} onChange={(e) => setNCols(+e.target.value)} style={{ width: 46 }} />
-          <button onClick={applyShape}>Apply</button>
+          <button onClick={applyShape}>{t('apply')}</button>
         </label>
         <div className="layout-actions">
           <button onClick={() => fileRef.current?.click()} title="Import CSV/TSV or multi-sheet XLSX (each sheet = 1 replicate)">
-            Import CSV/XLSX
+            {t('importCsvXlsx')}
           </button>
           <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
             onChange={(e) => { const f = e.target.files?.[0]; if (f) handleFileImport(f); e.target.value = '' }} />
-          <button onClick={() => onChange(blankSynergyState())}>Clear</button>
+          <button onClick={() => onChange(blankSynergyState())}>{t('clear')}</button>
           <div className="view-tabs" role="tablist" title="Single active plate vs Average of all replicates">
             <button
               type="button"
               className={aggMode === 'single' ? 'active' : ''}
               onClick={() => setAggMode('single')}
             >
-              Single data
+              {t('singleData')}
             </button>
             <button
               type="button"
               className={aggMode === 'average' ? 'active' : ''}
               onClick={() => setAggMode('average')}
             >
-              Average{state.plates.length > 1 ? ` (n=${state.plates.length})` : ''}
+              {t('average')}{state.plates.length > 1 ? ` (n=${state.plates.length})` : ''}
             </button>
           </div>
           <select
@@ -544,11 +596,14 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
               if (e.target.value === '3') onChange(sampleSynergyTriplicateState())
             }}
           >
-            <option value="" disabled>Sample…</option>
+            <option value="" disabled>{t('sampleEllipsis')}</option>
             <option value="1">Sample (1 Rep)</option>
             <option value="3">Sample (3 Reps)</option>
           </select>
           <span className="sep" />
+          <button disabled={!hasData} onClick={copyPlot} title={t('copyTransparentTip')}>
+            {copiedFlash ? t('copied') : t('copyGraph')}
+          </button>
           <button className="primary" onClick={() => exportPlot('png')}>PNG</button>
           <button onClick={() => exportPlot('svg')}>SVG</button>
           <button onClick={() => exportPlot('pdf')}>PDF</button>
@@ -561,14 +616,19 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
       <div className="synergy-panes">
         <div className="pane left">
           <div className="syn-meta">
-            <label>Row drug <input value={state.drugRow} onChange={(e) => setField('drugRow', e.target.value)} /></label>
-            <label>Unit <input value={state.rowUnit} onChange={(e) => setField('rowUnit', e.target.value)} style={{ width: 54 }} /></label>
-            <label>Col drug <input value={state.drugCol} onChange={(e) => setField('drugCol', e.target.value)} /></label>
-            <label>Unit <input value={state.colUnit} onChange={(e) => setField('colUnit', e.target.value)} style={{ width: 54 }} /></label>
+            <label title="Left vertical dose column (↓)">
+              {t('vertDrug')} <input value={state.drugRow} onChange={(e) => setField('drugRow', e.target.value)} />
+            </label>
+            <label>{t('unit')} <input value={state.rowUnit} onChange={(e) => setField('rowUnit', e.target.value)} style={{ width: 50 }} /></label>
+            <label title="Top horizontal dose row (→)">
+              {t('horizDrug')} <input value={state.drugCol} onChange={(e) => setField('drugCol', e.target.value)} />
+            </label>
+            <label>{t('unit')} <input value={state.colUnit} onChange={(e) => setField('colUnit', e.target.value)} style={{ width: 50 }} /></label>
+            <button type="button" onClick={swapDrugNames} title={t('swapDrugsTip')}>{t('swapDrugs')}</button>
           </div>
 
           <div className="rep-bar">
-            <span className="rep-label">Plates:</span>
+            <span className="rep-label">{t('plates')}</span>
             {state.plates.map((pl, idx) => (
               <span key={idx} className={`rep-chip ${idx === activeIdx ? 'active' : ''}`}>
                 <button type="button" className="rep-sel" onClick={() => setField('activePlate', idx)}>{pl.name}</button>
@@ -577,7 +637,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                 )}
               </span>
             ))}
-            <button type="button" className="rep-add" onClick={addReplicate}>+ Rep</button>
+            <button type="button" className="rep-add" onClick={addReplicate}>{t('addRep')}</button>
           </div>
 
           <div className="step-tabs">
@@ -596,7 +656,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
               <table ref={synTableRef} className="syn-grid">
                 <thead>
                   <tr>
-                    <th className="corner">{state.drugRow} \ {state.drugCol}</th>
+                    <th className="corner">↓ {state.drugRow} \ {state.drugCol} →</th>
                     {state.colDoses.map((d, c) => (
                       <th key={c} className="dose-hd">
                         <input
@@ -662,7 +722,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
               <table className="syn-grid readonly">
                 <thead>
                   <tr>
-                    <th className="corner">{state.drugRow} \ {state.drugCol}</th>
+                    <th className="corner">↓ {state.drugRow} \ {state.drugCol} →</th>
                     {state.colDoses.map((d, c) => <th key={c}>{d}</th>)}
                   </tr>
                 </thead>
@@ -689,9 +749,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
               </table>
             )}
           </div>
-          <p className="hint-sm">
-            Excel에서 raw 데이터(+ blank 열 포함)를 복사해 바로 붙여넣기(Ctrl+V)하거나, 시트별 반복 플레이트가 담긴 <b>.xlsx</b> 파일을 Import할 수 있습니다.
-          </p>
+          <p className="hint-sm">{t('synergyHint')}</p>
         </div>
 
         <div className="pane right">
@@ -739,7 +797,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
             <div className="syn-controls">
               <label className="check">
                 <input type="checkbox" checked={smooth3d} onChange={(e) => setSmooth3d(e.target.checked)} />
-                Smooth curved surface
+                {t('smoothSurface')}
               </label>
               <label>
                 X scale
@@ -763,7 +821,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                 <input value={zMaxStr} placeholder="auto" onChange={(e) => setZMaxStr(e.target.value)} style={{ width: 46 }} />
               </label>
               <button type="button" onClick={() => { setScaleX(1.2); setScaleY(1.2); setScaleZ(0.7); setZMinStr(''); setZMaxStr(''); setSmooth3d(true) }}>
-                Reset
+                {t('reset')}
               </button>
             </div>
           )}
@@ -771,7 +829,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
           {plotMode === 'slice' && sliceData && (
             <div className="syn-controls slice-bar">
               <label>
-                Fix drug
+                {t('fixDrug')}
                 <select
                   value={effectiveAxis}
                   onChange={(e) => {
@@ -779,12 +837,20 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                     setManualSlice(true)
                   }}
                 >
-                  <option value="col">Column: {state.drugCol} (compare {state.drugRow})</option>
-                  <option value="row">Row: {state.drugRow} (compare {state.drugCol})</option>
+                  <option value="col">
+                    {lang === 'kr'
+                      ? `가로축 (→): ${state.drugCol} (${state.drugRow} 비교)`
+                      : `Horizontal (→): ${state.drugCol} (compare ${state.drugRow})`}
+                  </option>
+                  <option value="row">
+                    {lang === 'kr'
+                      ? `세로축 (↓): ${state.drugRow} (${state.drugCol} 비교)`
+                      : `Vertical (↓): ${state.drugRow} (compare ${state.drugCol})`}
+                  </option>
                 </select>
               </label>
               <label>
-                Dose (vs 0)
+                {t('doseVsZero')}
                 <select
                   value={safeSliceIdx}
                   onChange={(e) => {
@@ -800,10 +866,10 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
               </label>
               <label className="check">
                 <input type="checkbox" checked={sliceNorm} onChange={(e) => setSliceNorm(e.target.checked)} />
-                Normalize at 0 = 100%
+                {t('normZero')}
               </label>
               <label>
-                Error
+                {t('errorBar')}
                 <select value={sliceErr} onChange={(e) => setSliceErr(e.target.value as 'sd' | 'sem')}>
                   <option value="sd">SD</option>
                   <option value="sem">SEM</option>
@@ -811,7 +877,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
               </label>
               {manualSlice && bestSlice && (
                 <button type="button" onClick={() => setManualSlice(false)} title="Jump to axis & dose with largest IC50 fold shift">
-                  Auto (max shift)
+                  {t('autoMaxShift')}
                 </button>
               )}
               <div className="slice-badges">
@@ -829,10 +895,8 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
 
           {!hasData && (
             <div className="empty" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 32, textAlign: 'center' }}>
-              <p style={{ margin: 0, fontWeight: 600, color: '#334155' }}>데이터를 입력하거나 Excel에서 복사·붙여넣기(Ctrl+V)하세요</p>
-              <p style={{ margin: 0, fontSize: 12.5, color: '#64748b' }}>
-                붙여넣은 크기에 맞춰 테이블 행·열이 자동으로 조정됩니다. 상단의 <b>Import CSV/XLSX</b> 또는 <b>Sample</b> 버튼도 사용할 수 있습니다.
-              </p>
+              <p style={{ margin: 0, fontWeight: 600, color: '#334155' }}>{t('synergyEmptyTitle')}</p>
+              <p style={{ margin: 0, fontSize: 12.5, color: '#64748b' }}>{t('synergyEmptySub')}</p>
             </div>
           )}
           <div ref={plotRef} className="plot syn-plot" style={hasData ? undefined : { display: 'none' }} />

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { FORMAT_LABELS, TABLE_LABELS, type TableFormat, type TableType } from '../project'
+import { useI18n } from '../i18n'
 import {
   colLetter, formatRect, normalizeRect,
   type BlankSelection, type CellRect, type EditorImportConfig, type ParsedWorkbook, type SynergyImportConfig,
@@ -26,6 +27,7 @@ type Props = EditorModeProps | SynergyModeProps
 
 export function ImportWizardModal(props: Props) {
   const { workbook, mode, onCancel } = props
+  const { t, lang } = useI18n()
 
   const firstValidSheetIdx = useMemo(() => {
     const idx = workbook.sheets.findIndex((s) => s.detected !== null)
@@ -197,7 +199,7 @@ export function ImportWizardModal(props: Props) {
       <div className="import-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="import-modal-head">
           <div>
-            <h3>{mode === 'synergy' ? 'Synergy Data Import' : 'Spreadsheet Data Import'}</h3>
+            <h3>{mode === 'synergy' ? t('importTitleSynergy') : t('importTitleEditor')}</h3>
             <span className="import-file-pill">{workbook.fileName}</span>
             <span className="import-range-pill">
               Range: <b>{formatRect(normRect)}</b> ({effDataRows}×{effDataCols}
@@ -213,13 +215,15 @@ export function ImportWizardModal(props: Props) {
             <div className="import-section-head">
               <strong>
                 {mode === 'synergy'
-                  ? `1. Replicate로 불러올 시트 선택 (${selectedSheets.length}개 선택됨 → ${selectedSheets.length} Replicates)`
-                  : '1. 불러올 시트 선택'}
+                  ? (lang === 'kr'
+                    ? `1. Replicate로 불러올 시트 선택 (${selectedSheets.length}개 선택됨 → ${selectedSheets.length} Replicates)`
+                    : `1. Select sheets for replicates (${selectedSheets.length} selected → ${selectedSheets.length} Replicates)`)
+                  : t('selectSheetEditor')}
               </strong>
               {mode === 'synergy' && (
                 <div className="import-quick-btns">
-                  <button type="button" onClick={() => setSelectedSheets(nonEmptyIndices)}>All non-empty</button>
-                  <button type="button" onClick={() => setSelectedSheets([])}>Clear</button>
+                  <button type="button" onClick={() => setSelectedSheets(nonEmptyIndices)}>{t('allNonEmpty')}</button>
+                  <button type="button" onClick={() => setSelectedSheets([])}>{t('clear')}</button>
                 </div>
               )}
             </div>
@@ -266,8 +270,8 @@ export function ImportWizardModal(props: Props) {
         <div className="import-section import-opts">
           <strong>
             {mode === 'editor'
-              ? `${multiSheet ? '2. ' : ''}Input Data 형식 & Blank 설정`
-              : `${multiSheet ? '2. ' : ''}Synergy 데이터 영역 & Blank 설정`}
+              ? `${multiSheet ? '2. ' : ''}${t('editorFormatHead')}`
+              : `${multiSheet ? '2. ' : ''}${t('synergyOptHead')}`}
           </strong>
 
           {mode === 'editor' ? (
@@ -282,8 +286,8 @@ export function ImportWizardModal(props: Props) {
                     if (next === 'column') setFirstColIsX(false)
                   }}
                 >
-                  {(Object.keys(TABLE_LABELS) as TableType[]).map((t) => (
-                    <option key={t} value={t}>{TABLE_LABELS[t]}</option>
+                  {(Object.keys(TABLE_LABELS) as TableType[]).map((tKey) => (
+                    <option key={tKey} value={tKey}>{TABLE_LABELS[tKey]}</option>
                   ))}
                 </select>
               </label>
@@ -345,7 +349,7 @@ export function ImportWizardModal(props: Props) {
                   checked={useAboveRowAsColDoses}
                   onChange={(e) => setUseAboveRowAsColDoses(e.target.checked)}
                 />
-                선택 영역 바로 위 행을 Col 농도로 사용
+                {t('useAboveColDoses')}
               </label>
               <label className="check">
                 <input
@@ -353,7 +357,7 @@ export function ImportWizardModal(props: Props) {
                   checked={useLeftColAsRowDoses}
                   onChange={(e) => setUseLeftColAsRowDoses(e.target.checked)}
                 />
-                선택 영역 바로 왼쪽 열을 Row 농도로 사용
+                {t('useLeftRowDoses')}
               </label>
             </div>
           )}
@@ -371,9 +375,9 @@ export function ImportWizardModal(props: Props) {
                   else setBlank({ kind: 'row', index: normRect.r2 })
                 }}
               >
-                <option value="none">None (사용 안 함)</option>
-                <option value="col">Column 선택 (열)</option>
-                <option value="row">Row 선택 (행)</option>
+                <option value="none">{t('blankNone')}</option>
+                <option value="col">{t('blankColOpt')}</option>
+                <option value="row">{t('blankRowOpt')}</option>
               </select>
             </label>
             {blank.kind === 'col' && (
@@ -402,9 +406,7 @@ export function ImportWizardModal(props: Props) {
                 </select>
               </label>
             )}
-            <span className="blank-tip">
-              미리보기에서 <b>열 머리글(A, B…)</b> 또는 <b>행 번호(1, 2…)</b>를 클릭해도 Blank를 바로 지정/해제할 수 있습니다.
-            </span>
+            <span className="blank-tip">{t('blankClickTip')}</span>
           </div>
         </div>
 
@@ -412,9 +414,9 @@ export function ImportWizardModal(props: Props) {
         <div className="import-section import-preview-sec">
           <div className="import-section-head">
             <strong>
-              {multiSheet ? '3. ' : ''}데이터 영역 미리보기 — <code>{sheet?.name}</code>
+              {multiSheet ? '3. ' : ''}{t('previewTitle')} — <code>{sheet?.name}</code>
               <small style={{ fontWeight: 400, color: '#64748b', marginLeft: 8 }}>
-                (셀 드래그/Shift+클릭 = 데이터 영역 · 열/행 헤더 클릭 = Blank 지정)
+                {t('previewHint')}
               </small>
             </strong>
             <button
@@ -424,7 +426,7 @@ export function ImportWizardModal(props: Props) {
                 setBlank(defaultBlankFor(previewIdx))
               }}
             >
-              Auto-detect
+              {t('autoDetect')}
             </button>
           </div>
 
@@ -441,7 +443,7 @@ export function ImportWizardModal(props: Props) {
                         <th
                           key={c}
                           className={`pg-clickable ${isBlankCol ? 'pg-hdr-blank' : inCol ? 'pg-hdr-sel' : ''}`}
-                          title="클릭하여 Blank 열로 지정/해제"
+                          title={lang === 'kr' ? '클릭하여 Blank 열로 지정/해제' : 'Click to toggle Blank column'}
                           onClick={() => toggleBlankCol(c)}
                         >
                           {colLetter(c)}{isBlankCol ? ' · Blank' : ''}
@@ -458,7 +460,7 @@ export function ImportWizardModal(props: Props) {
                       <tr key={r}>
                         <td
                           className={`pg-rn pg-clickable ${isBlankRow ? 'pg-hdr-blank' : inRow ? 'pg-hdr-sel' : ''}`}
-                          title="클릭하여 Blank 행으로 지정/해제"
+                          title={lang === 'kr' ? '클릭하여 Blank 행으로 지정/해제' : 'Click to toggle Blank row'}
                           onClick={() => toggleBlankRow(r)}
                         >
                           {r + 1}{isBlankRow ? ' B' : ''}
@@ -499,14 +501,17 @@ export function ImportWizardModal(props: Props) {
               </table>
             ) : (
               <div className="empty" style={{ padding: 24, textAlign: 'center', color: '#64748b' }}>
-                빈 시트입니다. 다른 시트를 선택하세요.
+                {lang === 'kr' ? '빈 시트입니다. 다른 시트를 선택하세요.' : 'Empty sheet. Please select another sheet.'}
               </div>
             )}
           </div>
           <div className="preview-legend">
             <span><i className="leg-box leg-data" /> Data</span>
             {blank.kind !== 'none' && (
-              <span><i className="leg-box leg-blank" /> Blank ({blankSummary}{mode === 'editor' ? ' — Y값에서 자동 차감' : ''})</span>
+              <span>
+                <i className="leg-box leg-blank" /> Blank ({blankSummary}
+                {mode === 'editor' ? (lang === 'kr' ? ' — Y값에서 자동 차감' : ' — auto-subtracted from Y') : ''})
+              </span>
             )}
             {mode === 'editor' && firstRowIsHeader && (
               <span><i className="leg-box leg-hdr" /> Header row</span>
@@ -518,7 +523,7 @@ export function ImportWizardModal(props: Props) {
         </div>
 
         <div className="import-modal-foot">
-          <button type="button" onClick={onCancel}>취소</button>
+          <button type="button" onClick={onCancel}>{t('cancel')}</button>
           <button
             type="button"
             className="primary"
@@ -527,9 +532,9 @@ export function ImportWizardModal(props: Props) {
           >
             {mode === 'synergy'
               ? isTargetPlate
-                ? `확인 (${props.targetPlateName || '현재 Plate'}에 적용)`
-                : `확인 (${selectedSheets.length}개 Replicate 적용)`
-              : '확인 및 데이터 적용'}
+                ? (lang === 'kr' ? `확인 (${props.targetPlateName || '현재 Plate'}에 적용)` : `Confirm (Apply to ${props.targetPlateName || 'Plate'})`)
+                : (lang === 'kr' ? `확인 (${selectedSheets.length}개 Replicate 적용)` : `Confirm (${selectedSheets.length} Replicates)`)
+              : t('confirmEditor')}
           </button>
         </div>
       </div>

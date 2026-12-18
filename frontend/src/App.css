@@ -21,6 +21,7 @@ button:disabled { opacity: .45; cursor: default; }
 .brand { font-weight: 800; font-size: 18px; color: var(--accent); letter-spacing: -.3px; }
 .toolbar section { display: flex; align-items: center; gap: 6px; padding-left: 18px; border-left: 1px solid var(--line); }
 .toolbar label { font-size: 11px; text-transform: uppercase; color: #7a8394; font-weight: 700; margin-right: 2px; }
+.lang-toggle { margin-left: auto; }
 
 .error { background: #fdecec; color: #a11; padding: 6px 16px; cursor: pointer; font-size: 13px; }
 .note { background: #eef3ff; color: #234; padding: 5px 16px; font-size: 13px; }
