@@ -126,7 +126,16 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
     const ex = excluded.has(`${r}:${c}`)
     if (dataMode !== 'raw') {
       return (
-        <td key={c} className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''} readonly-cell`}>
+        <td
+          key={c}
+          className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''} readonly-cell`}
+          onContextMenu={(e) => {
+            if (isX) return
+            e.preventDefault()
+            toggleExclude(r, c)
+          }}
+          title={!isX ? (ex ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include') : (lang === 'kr' ? '우클릭으로 튀는 값 제외' : 'Right-click to exclude outlier')) : undefined}
+        >
           <span>{derivedRows[r]?.[c] ?? ''}</span>
         </td>
       )

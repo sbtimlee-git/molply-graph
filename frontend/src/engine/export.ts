@@ -331,7 +331,7 @@ function drawGroupsPanel(result: GroupResult, style: Partial<Style>, W: number, 
 
   result.series.forEach((s, i) => {
     const color = perSeries[i]?.color || PALETTE[i % PALETTE.length]
-    const marker = perSeries[i]?.marker || (grouped ? DEFAULT_MARKERS[i % DEFAULT_MARKERS.length] : 'circle')
+    const marker = grouped ? (perSeries[i]?.marker || DEFAULT_MARKERS[i % DEFAULT_MARKERS.length]) : 'circle'
 
     if (result.plot === 'box' || result.plot === 'violin') {
       for (const sh of s.shapes ?? []) {

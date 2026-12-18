@@ -13,6 +13,7 @@ export interface SynergyPlate {
   name: string
   raw: string[][]        // rows x cols
   blanks: string[]       // length = rows
+  excluded?: string[]    // optional "r:c" keys excluded as outliers
 }
 
 export interface SynergyState {
@@ -130,8 +131,9 @@ function computeOnePlate(
   method: SynergyMethod,
 ): PlateComputed {
   const R = rowDoses.length, C = colDoses.length
+  const ex = new Set(plate.excluded ?? [])
   const raw: (number | null)[][] = Array.from({ length: R }, (_, r) =>
-    Array.from({ length: C }, (_, c) => num(plate.raw[r]?.[c])),
+    Array.from({ length: C }, (_, c) => (ex.has(`${r}:${c}`) ? null : num(plate.raw[r]?.[c]))),
   )
   const blankVals = plate.blanks.map(num)
   const validBlanks = blankVals.filter((v): v is number => v !== null)
@@ -634,6 +636,46 @@ export function parsePastedSynergyBlock(
   return { ...cur, rowDoses, colDoses, plates }
 }
 
+/** Piecewise-linear RGB colorscale sampler matching Plotly's colorscale interpolation. */
+function sampleColorscale(stops: [number, [number, number, number]][], tRaw: number): string {
+  const t = Math.max(0, Math.min(1, tRaw))
+  for (let i = 0; i + 1 < stops.length; i++) {
+    const [t0, c0] = stops[i]
+    const [t1, c1] = stops[i + 1]
+    if (t <= t1 || i === stops.length - 2) {
+      const f = t1 > t0 ? (t - t0) / (t1 - t0) : 0
+      const r = Math.round(c0[0] + (c1[0] - c0[0]) * f)
+      const g = Math.round(c0[1] + (c1[1] - c0[1]) * f)
+      const b = Math.round(c0[2] + (c1[2] - c0[2]) * f)
+      return `rgb(${r},${g},${b})`
+    }
+  }
+  const last = stops[stops.length - 1][1]
+  return `rgb(${last[0]},${last[1]},${last[2]})`
+}
+
+// Exact 5-stop RdBu diverging scale shared with SynergyView.tsx Plotly heatmap/3D surface
+const SYN_COLOR_STOPS: [number, [number, number, number]][] = [
+  [0, [8, 48, 107]],       // #08306b
+  [0.25, [66, 146, 198]],  // #4292c6
+  [0.5, [247, 247, 247]],  // #f7f7f7
+  [0.75, [239, 101, 72]],  // #ef6548
+  [1, [103, 0, 31]],       // #67001f
+]
+
+// Exact YlGnBu (reversed: 0% pale yellow -> 100% deep navy) matching Plotly YlGnBu + reversescale: true
+const VIAB_COLOR_STOPS: [number, [number, number, number]][] = [
+  [0, [255, 255, 217]],    // #ffffd9
+  [0.125, [237, 248, 177]],// #edf8b1
+  [0.25, [199, 233, 180]], // #c7e9b4
+  [0.375, [127, 205, 187]],// #7fcdbb
+  [0.5, [65, 182, 196]],   // #41b6c4
+  [0.625, [29, 145, 192]], // #1d91c0
+  [0.75, [34, 94, 168]],   // #225ea8
+  [0.875, [37, 52, 148]],  // #253494
+  [1, [8, 29, 88]],        // #081d58
+]
+
 /** Pure TS vector SVG renderer for the 2D annotated Synergy Heatmap (for instant 300 dpi PNG/SVG/PDF export). */
 export function renderSynergyToSvg(st: SynergyState, res: SynergyResult): { svg: string; width: number; height: number } {
   const R = res.rowDoses.length
@@ -651,20 +693,14 @@ export function renderSynergyToSvg(st: SynergyState, res: SynergyResult): { svg:
 
   const colorFor = (v: number | null): string => {
     if (v === null) return '#eeeeee'
-    const t = Math.max(-1, Math.min(1, v / absMax))
-    const lerp = (a: number, b: number, f: number) => Math.round(a + (b - a) * f)
-    if (t < 0) {
-      const f = -t
-      return `rgb(${lerp(247, 8, f)},${lerp(247, 48, f)},${lerp(247, 107, f)})`
-    }
-    return `rgb(${lerp(247, 103, t)},${lerp(247, 0, t)},${lerp(247, 31, t)})`
+    return sampleColorscale(SYN_COLOR_STOPS, (v / absMax + 1) * 0.5)
   }
 
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const parts: string[] = []
 
   if (st.title) {
-    parts.push(`<text x="${mL + pW / 2}" y="26" text-anchor="middle" font-size="15" font-weight="700">${esc(st.title)}</text>`)
+    parts.push(`<text x="${mL + pW / 2}" y="26" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(st.title)}</text>`)
   }
 
   for (let r = 0; r < R; r++) {
@@ -690,30 +726,103 @@ export function renderSynergyToSvg(st: SynergyState, res: SynergyResult): { svg:
   for (let r = 0; r < R; r++) {
     const y = mT + r * cell + cell / 2
     parts.push(`<line x1="${mL - 5}" y1="${y}" x2="${mL}" y2="${y}" stroke="#000" stroke-width="1.5"/>`)
-    parts.push(`<text x="${mL - 9}" y="${y + 4}" text-anchor="end" font-size="11" font-weight="600">${esc(String(res.rowDoses[r]))}</text>`)
+    parts.push(`<text x="${mL - 9}" y="${y + 4}" text-anchor="end" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.rowDoses[r]))}</text>`)
   }
-  parts.push(`<text x="20" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 20 ${mT + pH / 2})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
+  parts.push(`<text x="20" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a" transform="rotate(-90 20 ${mT + pH / 2})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
 
   for (let c = 0; c < C; c++) {
     const x = mL + c * cell + cell / 2
     parts.push(`<line x1="${x}" y1="${mT + pH}" x2="${x}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.5"/>`)
-    parts.push(`<text x="${x}" y="${mT + pH + 19}" text-anchor="middle" font-size="11" font-weight="600">${esc(String(res.colDoses[c]))}</text>`)
+    parts.push(`<text x="${x}" y="${mT + pH + 19}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.colDoses[c]))}</text>`)
   }
-  parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
+  parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
 
   const cbX = mL + pW + 18, cbW = 16
   parts.push(`<defs><linearGradient id="synGrad" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0%" stop-color="rgb(103,0,31)"/>
-    <stop offset="50%" stop-color="rgb(247,247,247)"/>
-    <stop offset="100%" stop-color="rgb(8,48,107)"/>
+    <stop offset="0%" stop-color="#67001f"/>
+    <stop offset="25%" stop-color="#ef6548"/>
+    <stop offset="50%" stop-color="#f7f7f7"/>
+    <stop offset="75%" stop-color="#4292c6"/>
+    <stop offset="100%" stop-color="#08306b"/>
   </linearGradient></defs>`)
   parts.push(`<rect x="${cbX}" y="${mT}" width="${cbW}" height="${pH}" fill="url(#synGrad)" stroke="#cbd5e1" stroke-width="0.8"/>`)
   for (const [frac, val] of [[0, absMax], [0.25, absMax / 2], [0.5, 0], [0.75, -absMax / 2], [1, -absMax]] as [number, number][]) {
     const ty = mT + frac * pH
     parts.push(`<line x1="${cbX + cbW}" y1="${ty}" x2="${cbX + cbW + 4}" y2="${ty}" stroke="#000" stroke-width="1.2"/>`)
-    parts.push(`<text x="${cbX + cbW + 7}" y="${ty + 4}" font-size="10.5" font-weight="600">${val.toFixed(0)}</text>`)
+    parts.push(`<text x="${cbX + cbW + 7}" y="${ty + 4}" font-size="10.5" font-weight="600" fill="#0f172a">${val.toFixed(0)}</text>`)
   }
-  parts.push(`<text x="${W - 14}" y="${mT + pH / 2}" text-anchor="middle" font-size="11.5" font-weight="700" transform="rotate(-90 ${W - 14} ${mT + pH / 2})">Synergy Score (%)</text>`)
+  parts.push(`<text x="${W - 14}" y="${mT + pH / 2}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a" transform="rotate(-90 ${W - 14} ${mT + pH / 2})">Synergy Score (%)</text>`)
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
+<rect width="100%" height="100%" fill="white"/>
+${parts.join('\n')}
+</svg>`
+  return { svg, width: W, height: H }
+}
+
+/** Pure TS vector SVG renderer for the 2D % Heatmap (exact YlGnBu colorscale matching on-screen view). */
+export function renderViabilityToSvg(st: SynergyState, res: SynergyResult): { svg: string; width: number; height: number } {
+  const R = res.rowDoses.length
+  const C = res.colDoses.length
+  const showSd = res.nReplicates > 1
+  const cell = showSd ? 60 : 52
+  const mL = 86, mR = 84, mT = 46, mB = 64
+  const pW = C * cell, pH = R * cell
+  const W = mL + pW + mR, H = mT + pH + mB
+
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const parts: string[] = []
+  const titleText = `${st.title || 'Dose–response'} — %${showSd ? ` (n=${res.nReplicates})` : ''}`
+  parts.push(`<text x="${mL + pW / 2}" y="26" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
+
+  for (let r = 0; r < R; r++) {
+    for (let c = 0; c < C; c++) {
+      const v = res.viabilityPct[r][c]
+      const sd = res.viabilitySd[r][c]
+      const x = mL + c * cell, y = mT + r * cell
+      const bg = v === null ? '#eeeeee' : sampleColorscale(VIAB_COLOR_STOPS, v / 100)
+      const fg = v !== null && v > 55 ? '#ffffff' : '#0f172a'
+      parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${bg}"/>`)
+      if (v !== null) {
+        if (showSd && sd !== null && sd > 0) {
+          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 - 2}" text-anchor="middle" font-size="11.5" font-weight="700" fill="${fg}">${v.toFixed(1)}</text>`)
+          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 + 12}" text-anchor="middle" font-size="9" fill="${fg}" opacity="0.88">±${sd.toFixed(1)}</text>`)
+        } else {
+          parts.push(`<text x="${x + cell / 2}" y="${y + cell / 2 + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="${fg}">${v.toFixed(1)}</text>`)
+        }
+      }
+    }
+  }
+
+  for (let r = 0; r < R; r++) {
+    const y = mT + r * cell + cell / 2
+    parts.push(`<line x1="${mL - 5}" y1="${y}" x2="${mL}" y2="${y}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${mL - 9}" y="${y + 4}" text-anchor="end" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.rowDoses[r]))}</text>`)
+  }
+  parts.push(`<text x="20" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a" transform="rotate(-90 20 ${mT + pH / 2})">${esc(st.drugRow)}${st.rowUnit ? ` (${esc(st.rowUnit)})` : ''}</text>`)
+
+  for (let c = 0; c < C; c++) {
+    const x = mL + c * cell + cell / 2
+    parts.push(`<line x1="${x}" y1="${mT + pH}" x2="${x}" y2="${mT + pH + 5}" stroke="#000" stroke-width="1.5"/>`)
+    parts.push(`<text x="${x}" y="${mT + pH + 19}" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">${esc(String(res.colDoses[c]))}</text>`)
+  }
+  parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
+
+  const cbX = mL + pW + 18, cbW = 16
+  parts.push(`<defs><linearGradient id="viabGrad" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0%" stop-color="#081d58"/>
+    <stop offset="25%" stop-color="#225ea8"/>
+    <stop offset="50%" stop-color="#41b6c4"/>
+    <stop offset="75%" stop-color="#c7e9b4"/>
+    <stop offset="100%" stop-color="#ffffd9"/>
+  </linearGradient></defs>`)
+  parts.push(`<rect x="${cbX}" y="${mT}" width="${cbW}" height="${pH}" fill="url(#viabGrad)" stroke="#cbd5e1" stroke-width="0.8"/>`)
+  for (const [frac, val] of [[0, 100], [0.2, 80], [0.4, 60], [0.6, 40], [0.8, 20], [1, 0]] as [number, number][]) {
+    const ty = mT + frac * pH
+    parts.push(`<line x1="${cbX + cbW}" y1="${ty}" x2="${cbX + cbW + 4}" y2="${ty}" stroke="#000" stroke-width="1.2"/>`)
+    parts.push(`<text x="${cbX + cbW + 7}" y="${ty + 4}" font-size="10.5" font-weight="600" fill="#0f172a">${val}</text>`)
+  }
+  parts.push(`<text x="${cbX + cbW / 2}" y="${mT - 8}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">%</text>`)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
 <rect width="100%" height="100%" fill="white"/>
@@ -753,7 +862,29 @@ export function upsampleBicubic(zIn: number[][], factor = 8): { x: number[]; y: 
   if (R < 2 || C < 2) {
     return { x: Array.from({ length: C }, (_, i) => i), y: Array.from({ length: R }, (_, i) => i), z: zIn }
   }
-  const clean = zIn.map((row) => row.map((v) => (Number.isFinite(v) ? v : 0)))
+  // Fill any missing (blank/excluded) NaN cells from finite neighbor average instead of coercing to 0
+  const clean: number[][] = zIn.map((row) => row.map((v) => (Number.isFinite(v) ? v : NaN)))
+  for (let pass = 0; pass < R + C; pass++) {
+    let changed = false
+    const next = clean.map((row) => [...row])
+    for (let r = 0; r < R; r++) {
+      for (let c = 0; c < C; c++) {
+        if (Number.isFinite(clean[r][c])) continue
+        const nbrs: number[] = []
+        if (r > 0 && Number.isFinite(clean[r - 1][c])) nbrs.push(clean[r - 1][c])
+        if (r + 1 < R && Number.isFinite(clean[r + 1][c])) nbrs.push(clean[r + 1][c])
+        if (c > 0 && Number.isFinite(clean[r][c - 1])) nbrs.push(clean[r][c - 1])
+        if (c + 1 < C && Number.isFinite(clean[r][c + 1])) nbrs.push(clean[r][c + 1])
+        if (nbrs.length) {
+          next[r][c] = nbrs.reduce((a, b) => a + b, 0) / nbrs.length
+          changed = true
+        }
+      }
+    }
+    for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) clean[r][c] = next[r][c]
+    if (!changed) break
+  }
+  for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) if (!Number.isFinite(clean[r][c])) clean[r][c] = 0
   const nX = (C - 1) * factor + 1
   const nY = (R - 1) * factor + 1
   const x = Array.from({ length: nX }, (_, i) => i / factor)

@@ -27,7 +27,8 @@ function parseCsvText(text: string): string[][] {
 }
 
 function toNum(v: unknown): Num {
-  if (v === null || v === undefined || v === '') return null
+  if (v === null || v === undefined) return null
+  if (typeof v === 'string' && v.trim() === '') return null
   const n = Number(v)
   return Number.isFinite(n) ? n : null
 }

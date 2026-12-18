@@ -105,9 +105,12 @@ export default function App() {
         project,
         isXY
           ? result?.series.map((s) => s.name) ?? request.series.map((s) => s.name)
-          : gresult?.series.map((s) => s.name) ?? [],
+          : gresult?.series.map((s) => s.name) ??
+            (groupsRequest.table_type === 'column'
+              ? (groupsRequest.groups ?? []).map((g) => g.name)
+              : (groupsRequest.datasets ?? []).map((d) => d.name)),
       ),
-    [project, result, gresult, request, isXY],
+    [project, result, gresult, request, groupsRequest, isXY],
   )
   const set = <K extends keyof Project>(k: K, v: Project[K]) => setProject((p) => ({ ...p, [k]: v }))
   const paramList = useMemo(

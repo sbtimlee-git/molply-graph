@@ -236,6 +236,7 @@ function autoPickRefRow(subNum: (number | null)[][]): number {
 export function resolveEditorPctRefRow(p: Project): { autoRow: number; activeRow: number } {
   const R = p.rows.length
   const k = subcolCount(p)
+  const ex = new Set(p.excluded)
   const bMode = p.blankMode ?? 'none'
   const bVals = Array.from({ length: R }, (_, r) => parseCell(p.blanks?.[r] ?? ''))
   const validB = bVals.filter((v): v is number => v !== null)
@@ -244,7 +245,7 @@ export function resolveEditorPctRefRow(p: Project): { autoRow: number; activeRow
   const subNum: (number | null)[][] = p.rows.map((row, r) => {
     const b = bMode === 'row' ? (bVals[r] ?? meanB) : bMode === 'mean' ? meanB : 0
     return row.map((cell, c) => {
-      if (!isYValueCol(c)) return null
+      if (!isYValueCol(c) || ex.has(`${r}:${c}`)) return null
       const v = parseCell(cell)
       return v === null ? null : v - b
     })
@@ -260,11 +261,13 @@ export function resolveEditorPctRefRow(p: Project): { autoRow: number; activeRow
 /**
  * Compute derived Editor rows for 'blank_sub' (Raw - Blank) or 'pct' (% normalized to control row = 100%).
  * Keeps raw cells & blank values completely non-destructive.
+ * Excluded cells are ignored in baseline/mean calculations (never treated as 0).
  */
 export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): string[][] {
   if (mode === 'raw') return p.rows
   const R = p.rows.length
   const k = subcolCount(p)
+  const ex = new Set(p.excluded)
   const bMode = p.blankMode ?? 'none'
   const bVals = Array.from({ length: R }, (_, r) => parseCell(p.blanks?.[r] ?? ''))
   const validB = bVals.filter((v): v is number => v !== null)
@@ -276,7 +279,8 @@ export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): stri
     return (c - 1) % k === 0 // only Mean column in Mean/SD/N or Mean/SEM/N
   }
 
-  const subNum: (number | null)[][] = p.rows.map((row, r) => {
+  // Raw subtracted values (kept for display of excluded cells with strikethrough)
+  const subNumAll: (number | null)[][] = p.rows.map((row, r) => {
     const b = bMode === 'row' ? (bVals[r] ?? meanB) : bMode === 'mean' ? meanB : 0
     return row.map((cell, c) => {
       if (!isYValueCol(c)) return null
@@ -285,23 +289,28 @@ export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): stri
     })
   })
 
+  // Active (non-excluded) subtracted values used for baseline/average calculations
+  const subNumActive: (number | null)[][] = subNumAll.map((row, r) =>
+    row.map((v, c) => (ex.has(`${r}:${c}`) ? null : v)),
+  )
+
   if (mode === 'blank_sub') {
     return p.rows.map((row, r) =>
       row.map((cell, c) => {
         if (!isYValueCol(c)) return cell
-        const v = subNum[r][c]
+        const v = subNumAll[r][c]
         return v === null ? '' : Number(v.toPrecision(6)).toString()
       }),
     )
   }
 
   // mode === 'pct': normalize each data set to chosen ref row (auto = higher of top/bottom row) = 100%
-  const autoRow = autoPickRefRow(subNum)
+  const autoRow = autoPickRefRow(subNumActive)
   const ctrlR =
     typeof p.pctRefRow === 'number' && p.pctRefRow >= 0 && p.pctRefRow < R
       ? p.pctRefRow
       : autoRow
-  const allCtrl = (subNum[ctrlR] ?? []).filter((v): v is number => v !== null && v !== 0)
+  const allCtrl = (subNumActive[ctrlR] ?? []).filter((v): v is number => v !== null && v !== 0)
   const globalCtrl = allCtrl.length ? allCtrl.reduce((a, b) => a + b, 0) / allCtrl.length : null
 
   const groupCtrl: (number | null)[] = p.groups.map((_, g) => {
@@ -309,7 +318,7 @@ export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): stri
     for (let s = 0; s < k; s++) {
       const c = 1 + g * k + s
       if (!isYValueCol(c)) continue
-      const v = subNum[ctrlR]?.[c]
+      const v = subNumActive[ctrlR]?.[c]
       if (v !== null && v !== undefined && v !== 0) vals.push(v)
     }
     return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : globalCtrl
@@ -320,10 +329,10 @@ export function computeEditorDerivedRows(p: Project, mode: EditorDataMode): stri
   return p.rows.map((row, r) =>
     row.map((cell, c) => {
       if (!isYValueCol(c)) return cell
-      const v = subNum[r][c]
+      const v = subNumAll[r][c]
       if (v === null) return ''
       const g = Math.floor((c - 1) / k)
-      const colBase = subNum[ctrlR]?.[c]
+      const colBase = subNumActive[ctrlR]?.[c]
       const base = scope === 'col' && colBase !== null && colBase !== undefined && colBase !== 0
         ? colBase
         : groupCtrl[g]
@@ -682,11 +691,13 @@ export function sampleSummaryProject(): Project {
  */
 export function alignStyle(p: Project, resultNames: string[]): GraphStyle {
   const names = p.groups.map((g, i) => g.trim() || defaultGroupName(i))
+  const used = new Set<number>()
   return {
     ...p.style,
     series: resultNames.map((n, i) => {
-      const gi = names.indexOf(n)
+      const gi = names.findIndex((nm, k) => nm === n && !used.has(k))
       const idx = gi >= 0 ? gi : i
+      used.add(idx)
       return { color: seriesColor(p.style, idx), marker: seriesMarker(p.style, idx) }
     }),
   }

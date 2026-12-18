@@ -4,7 +4,7 @@ import type { ExportFormat } from '../api'
 import { copyPngBlobToClipboard, copySvgToClipboard, exportSvgAs } from '../engine/export'
 import {
   blankSynergyState, computeSliceDoseResponse, computeSynergy, findBestSlice, importSynergyFile,
-  parsePastedSynergyBlock, renderSliceToSvg, renderSynergyToSvg,
+  parsePastedSynergyBlock, renderSliceToSvg, renderSynergyToSvg, renderViabilityToSvg,
   sampleSynergyState, sampleSynergyTriplicateState, upsampleBicubic,
   type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
 } from '../engine/synergy'
@@ -189,7 +189,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         const text = multiRep && sd !== null && sd > 0 ? `${v.toFixed(1)}<br><sub>±${sd.toFixed(1)}</sub>` : v.toFixed(1)
         annotations.push({
           x: c, y: r, text, showarrow: false,
-          font: { size: multiRep ? 10.5 : 11, color: v < 40 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
+          font: { size: multiRep ? 10.5 : 11, color: v > 55 ? '#ffffff' : '#0f172a', family: 'Arial, sans-serif' },
         })
       }))
       Plotly.react(el, [{
@@ -326,6 +326,14 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
     updateActivePlate({ blanks })
   }
 
+  const toggleExcludeCell = (r: number, c: number) => {
+    const key = `${r}:${c}`
+    const next = new Set(activePlate.excluded ?? [])
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    updateActivePlate({ excluded: [...next] })
+  }
+
   const addReplicate = () => {
     const R = state.rowDoses.length, C = state.colDoses.length
     const next: SynergyPlate = {
@@ -448,6 +456,13 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         onDownload(blob, `${base}.${imgFmt}`)
         return
       }
+      if (plotMode === 'viab2d') {
+        const { svg, width, height } = renderViabilityToSvg(state, result)
+        const blob = await exportSvgAs(svg, width, height, format, 300)
+        const base = (state.title || `${state.drugRow}_${state.drugCol}_pct`).replace(/[^a-z0-9_-]+/gi, '_')
+        onDownload(blob, `${base}.${format}`)
+        return
+      }
       const { svg, width, height } = renderSynergyToSvg(state, result)
       const blob = await exportSvgAs(svg, width, height, format, 300)
       const base = (state.title || `${state.drugRow}_${state.drugCol}_synergy`).replace(/[^a-z0-9_-]+/gi, '_')
@@ -462,6 +477,9 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
     try {
       if (plotMode === 'slice' && sliceData) {
         const { svg, width, height } = renderSliceToSvg(sliceData, sliceErr, sliceTitle)
+        await copySvgToClipboard(svg, width, height, 300)
+      } else if (plotMode === 'viab2d') {
+        const { svg, width, height } = renderViabilityToSvg(state, result)
         await copySvgToClipboard(svg, width, height, 300)
       } else if (plotMode === 'heatmap2d') {
         const { svg, width, height } = renderSynergyToSvg(state, result)
@@ -693,17 +711,25 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                           }}
                         />
                       </td>
-                      {row.map((val, c) => (
-                        <td key={c}>
-                          <input
-                            data-nav={`${r}:${c}`}
-                            value={val}
-                            onChange={(e) => updateCell(r, c, e.target.value)}
-                            onPaste={(e) => handlePaste(r, c, e)}
-                            onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, r, c)}
-                          />
-                        </td>
-                      ))}
+                      {row.map((val, c) => {
+                        const isEx = (activePlate.excluded ?? []).includes(`${r}:${c}`)
+                        return (
+                          <td key={c} className={isEx ? 'excluded' : undefined}>
+                            <input
+                              data-nav={`${r}:${c}`}
+                              value={val}
+                              onChange={(e) => updateCell(r, c, e.target.value)}
+                              onPaste={(e) => handlePaste(r, c, e)}
+                              onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, r, c)}
+                              onContextMenu={(e) => {
+                                e.preventDefault()
+                                toggleExcludeCell(r, c)
+                              }}
+                              title={isEx ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include') : (lang === 'kr' ? '우클릭으로 튀는 값 제외 (빈칸과 동일하게 평균에서 제외)' : 'Right-click to exclude outlier from average')}
+                            />
+                          </td>
+                        )
+                      })}
                       {(state.blankMode === 'row' || state.blankMode === 'mean') && (
                         <td className="blank-cell">
                           <input
