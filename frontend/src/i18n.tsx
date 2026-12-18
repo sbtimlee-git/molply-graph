@@ -6,9 +6,9 @@ const STORAGE_KEY = 'molply_lang'
 
 const MESSAGES = {
   // Navigation & Top Toolbar
-  navEditor: { kr: '에디터', en: 'Editor' },
-  navLayout: { kr: '레이아웃', en: 'Layout' },
-  navSynergy: { kr: '시너지', en: 'Synergy' },
+  navEditor: { kr: 'Table', en: 'Table' },
+  navLayout: { kr: 'Layout', en: 'Layout' },
+  navSynergy: { kr: 'Matrix', en: 'Matrix' },
   file: { kr: '파일', en: 'File' },
   newTable: { kr: '새 테이블', en: 'New table' },
   sampleEllipsis: { kr: '샘플…', en: 'Sample…' },
@@ -24,12 +24,12 @@ const MESSAGES = {
   addToLayout: { kr: '+ 레이아웃 추가', en: '+ Add to Layout' },
   addedToLayout: { kr: '✓ 레이아웃 추가됨', en: '✓ Added to Layout' },
 
-  // Editor Workspace
+  // Table (Editor) Workspace
   dataTable: { kr: '데이터 테이블', en: 'Data table' },
   createGraph: { kr: '그래프 생성', en: 'Create Graph' },
   createGraphSub: {
-    kr: '왼쪽 데이터 테이블을 입력·편집한 뒤, 그래프 종류와 분석 모델을 선택하고 Plot Graph를 누르세요.',
-    en: 'Enter or paste data on the left, pick your graph type and analysis model, then click Plot Graph.',
+    kr: '왼쪽 데이터 테이블을 입력·편집하고 위에서 분석 모델을 선택한 뒤 Plot Graph를 누르세요.',
+    en: 'Enter or paste data on the left, pick your analysis model above, then click Plot Graph.',
   },
   plotGraph: { kr: '그래프 그리기', en: 'Plot Graph' },
   graphSetup: { kr: '그래프 설정', en: 'Graph setup' },
@@ -49,15 +49,15 @@ const MESSAGES = {
     en: 'Drop Excel (.xlsx) or CSV/TSV file here',
   },
   dropSubSynergy: {
-    kr: 'Synergy 모드: 시트 선택(Replicate 추가) 및 데이터 영역·Blank 미리보기가 열립니다',
-    en: 'Synergy mode: opens sheet selector (Replicates) & data/Blank region preview',
+    kr: 'Matrix 모드: 시트 선택(Replicate 추가) 및 데이터 영역·Blank 미리보기가 열립니다',
+    en: 'Matrix mode: opens sheet selector (Replicates) & data/Blank region preview',
   },
   dropSubEditor: {
-    kr: 'Editor 모드: 시트 선택, Input Data 형식 확인 및 영역·Blank 미리보기가 열립니다',
-    en: 'Editor mode: opens sheet selector, input format & data/Blank region preview',
+    kr: 'Table 모드: 여러 시트 선택, Input Data 형식 확인 및 영역·Blank 미리보기가 열립니다',
+    en: 'Table mode: opens multi-sheet selector, input format & data/Blank region preview',
   },
 
-  // Synergy Workspace
+  // Matrix (Synergy) Workspace
   model: { kr: '모델', en: 'Model' },
   input: { kr: '입력 형식', en: 'Input' },
   blank: { kr: 'Blank', en: 'Blank' },
@@ -82,8 +82,8 @@ const MESSAGES = {
     en: 'Enter data, paste from Excel (Ctrl+V), or drag-and-drop an .xlsx/CSV file',
   },
   synergyEmptySub: {
-    kr: '미리보기에서 데이터 영역과 Blank 행/열을 지정할 수 있습니다. 상단의 Import CSV/XLSX 또는 Sample도 사용할 수 있습니다.',
-    en: 'You can pick the data range and Blank row/column in the preview. Or use Import CSV/XLSX / Sample above.',
+    kr: '미리보기에서 데이터 영역과 Blank 행/열을 지정할 수 있습니다. 상단의 업로드 또는 왼쪽 예시를 사용할 수 있습니다.',
+    en: 'You can pick the data range and Blank row/column in the preview. Or use Upload above / Examples on the left.',
   },
   fixDrug: { kr: '고정 약물', en: 'Fix drug' },
   doseVsZero: { kr: '비교 농도 (vs 0)', en: 'Dose (vs 0)' },
@@ -102,12 +102,12 @@ const MESSAGES = {
   clearAll: { kr: '전체 삭제', en: 'Clear all' },
 
   // Import Wizard Modal
-  importTitleEditor: { kr: '스프레드시트 데이터 불러오기', en: 'Spreadsheet Data Import' },
-  importTitleSynergy: { kr: 'Synergy 데이터 불러오기', en: 'Synergy Data Import' },
-  selectSheetEditor: { kr: '1. 불러올 시트 선택', en: '1. Select sheet to import' },
+  importTitleEditor: { kr: 'Table 데이터 불러오기', en: 'Table Data Import' },
+  importTitleSynergy: { kr: 'Matrix 데이터 불러오기', en: 'Matrix Data Import' },
+  selectSheetEditor: { kr: '1. 불러올 시트 선택', en: '1. Select sheets to import' },
   allNonEmpty: { kr: '빈 시트 제외 전체', en: 'All non-empty' },
   editorFormatHead: { kr: 'Input Data 형식 & Blank 설정', en: 'Input Data Format & Blank' },
-  synergyOptHead: { kr: 'Synergy 데이터 영역 & Blank 설정', en: 'Synergy Region & Blank' },
+  synergyOptHead: { kr: 'Matrix 데이터 영역 & Blank 설정', en: 'Matrix Region & Blank' },
   useAboveColDoses: { kr: '선택 영역 바로 위 행을 가로축(→) 농도로 사용', en: 'Use row above as horizontal (→) doses' },
   useLeftRowDoses: { kr: '선택 영역 바로 왼쪽 열을 세로축(↓) 농도로 사용', en: 'Use column left as vertical (↓) doses' },
   blankNone: { kr: 'None (사용 안 함)', en: 'None' },
@@ -130,6 +130,8 @@ const MESSAGES = {
   uploadMenu: { kr: '업로드', en: 'Upload' },
   exportMenu: { kr: '내보내기', en: 'Export' },
   examplesSec: { kr: '예시', en: 'Examples' },
+  dataSheetsSec: { kr: '데이터 시트', en: 'Data Sheets' },
+  addSheet: { kr: '+ 시트 추가', en: '+ Sheet' },
   tableSetupSec: { kr: '테이블 설정', en: 'Table Setup' },
   analysisSec: { kr: '분석 설정', en: 'Analysis' },
   synergySettingsSec: { kr: '시너지 설정', en: 'Synergy Settings' },
@@ -145,7 +147,7 @@ const MESSAGES = {
     en: 'Click title/bar to edit length, width & font · Drag/arrows to move (wheel zooms 3D only)',
   },
   resetElementPos: { kr: '편집 초기화', en: 'Reset style' },
-  peakPosSynergy: { kr: '양의 시너지 최대', en: 'Peak +Synergy' },
+  peakPosSynergy: { kr: '평균 시너지 최대', en: 'Max Avg Synergy' },
   maxIc50Shift: { kr: '최대 IC50 shift', en: 'Max IC50 shift' },
 } as const
 

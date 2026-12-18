@@ -30,6 +30,7 @@ export interface SynergyState {
   fixedBlank: string
   inputMode: SynergyInputMode
   method: SynergyMethod
+  isSample?: boolean
 }
 
 export interface PlateComputed {
@@ -422,6 +423,7 @@ export function sampleSynergyTriplicateState(): SynergyState {
     fixedBlank: '0',
     inputMode: 'raw_viability',
     method: 'bliss',
+    isSample: true,
   }
 }
 
@@ -519,6 +521,7 @@ export async function importSynergyFile(file: File, cur: SynergyState): Promise<
     }))
     return {
       ...cur,
+      isSample: undefined,
       title: file.name.replace(/\.[^.]+$/, ''),
       rowDoses: first.rowDoses,
       colDoses: first.colDoses,
@@ -531,6 +534,7 @@ export async function importSynergyFile(file: File, cur: SynergyState): Promise<
   const p = parseSheetToPlate(rows, 'Rep 1')
   return {
     ...cur,
+    isSample: undefined,
     title: file.name.replace(/\.[^.]+$/, ''),
     rowDoses: p.rowDoses,
     colDoses: p.colDoses,
@@ -563,13 +567,14 @@ export function parsePastedSynergyBlock(
   const curR = cur.rowDoses.length
   const curC = cur.colDoses.length
   const plateEmpty =
-    curPlate.raw.every((row) => row.every((v) => !v.trim())) &&
-    curPlate.blanks.every((v) => !v.trim())
+    !!cur.isSample ||
+    (curPlate.raw.every((row) => row.every((v) => !v.trim())) &&
+      curPlate.blanks.every((v) => !v.trim()))
 
   const bR = block.length
   const bC = Math.max(...block.map((l) => l.length))
 
-  // Case A: pasting a complete Excel plate (with dose headers + optional 'blank' column) at (0, 0) into an empty plate
+  // Case A: pasting a complete Excel plate (with dose headers + optional 'blank' column) at (0, 0) into an empty/sample plate
   if (plateEmpty && r0 === 0 && c0 === 0 && bR >= 3 && bC >= 3) {
     const firstRow = block[0]
     const hasBlankHdr = firstRow.some((cell) => /^blank$/i.test(cell))
@@ -577,27 +582,33 @@ export function parsePastedSynergyBlock(
     const restNumericCount = firstRow.slice(1).filter((cell) => cell !== '' && Number.isFinite(Number(cell))).length
     if (hasBlankHdr || (cornerNonNum && restNumericCount >= 2)) {
       try {
-        const parsed = parseSheetToPlate(block, curPlate.name)
+        const parsed = parseSheetToPlate(block, cur.isSample ? 'Rep 1' : curPlate.name)
         const R = Math.min(24, parsed.rowDoses.length)
         const C = Math.min(24, parsed.colDoses.length)
-        const plates = cur.plates.map((pl, idx) =>
-          idx === activeIdx
-            ? {
-                name: pl.name,
-                raw: parsed.plate.raw.slice(0, R).map((row) => row.slice(0, C)),
-                blanks: parsed.plate.blanks.slice(0, R),
-              }
-            : {
-                ...pl,
-                raw: Array.from({ length: R }, (_, r) => Array.from({ length: C }, (_, c) => pl.raw[r]?.[c] ?? '')),
-                blanks: Array.from({ length: R }, (_, r) => pl.blanks[r] ?? ''),
-              },
-        )
+        const newPlate: SynergyPlate = {
+          name: cur.isSample ? 'Rep 1' : curPlate.name,
+          raw: parsed.plate.raw.slice(0, R).map((row) => row.slice(0, C)),
+          blanks: parsed.plate.blanks.slice(0, R),
+        }
+        const plates = cur.isSample
+          ? [newPlate]
+          : cur.plates.map((pl, idx) =>
+              idx === activeIdx
+                ? newPlate
+                : {
+                    ...pl,
+                    raw: Array.from({ length: R }, (_, r) => Array.from({ length: C }, (_, c) => pl.raw[r]?.[c] ?? '')),
+                    blanks: Array.from({ length: R }, (_, r) => pl.blanks[r] ?? ''),
+                  },
+            )
         return {
           ...cur,
+          isSample: undefined,
+          title: cur.isSample ? '' : cur.title,
           rowDoses: parsed.rowDoses.slice(0, R),
           colDoses: parsed.colDoses.slice(0, C),
           plates,
+          activePlate: cur.isSample ? 0 : activeIdx,
           blankMode: parsed.hasBlank ? 'row' : cur.blankMode,
         }
       } catch {
@@ -606,8 +617,8 @@ export function parsePastedSynergyBlock(
     }
   }
 
-  // Case B: raw data block paste at (r0, c0) — auto-fit if empty at origin, else expand to fit
-  const hasColDoses = cur.colDoses.some((v) => v.trim() !== '')
+  // Case B: raw data block paste at (r0, c0) — auto-fit if empty/sample at origin, else expand to fit
+  const hasColDoses = !cur.isSample && cur.colDoses.some((v) => v.trim() !== '')
   const includeBlankCol =
     cur.blankMode === 'row' &&
     bC >= 2 &&
@@ -624,14 +635,22 @@ export function parsePastedSynergyBlock(
     targetC = includeBlankCol ? curC : Math.max(curC, Math.min(24, c0 + bC))
   }
 
-  const rowDoses = Array.from({ length: targetR }, (_, r) => cur.rowDoses[r] ?? '')
-  const colDoses = Array.from({ length: targetC }, (_, c) => cur.colDoses[c] ?? '')
-  const plates: SynergyPlate[] = cur.plates.map((pl, idx) => {
+  const rowDoses = cur.isSample
+    ? Array<string>(targetR).fill('')
+    : Array.from({ length: targetR }, (_, r) => cur.rowDoses[r] ?? '')
+  const colDoses = cur.isSample
+    ? Array<string>(targetC).fill('')
+    : Array.from({ length: targetC }, (_, c) => cur.colDoses[c] ?? '')
+  const basePlates = cur.isSample
+    ? [{ name: 'Rep 1', raw: Array.from({ length: targetR }, () => Array<string>(targetC).fill('')), blanks: Array<string>(targetR).fill('') }]
+    : cur.plates
+  const targetPlateIdx = cur.isSample ? 0 : activeIdx
+  const plates: SynergyPlate[] = basePlates.map((pl, idx) => {
     const raw = Array.from({ length: targetR }, (_, r) =>
       Array.from({ length: targetC }, (_, c) => pl.raw[r]?.[c] ?? ''),
     )
     const blanks = Array.from({ length: targetR }, (_, r) => pl.blanks[r] ?? '')
-    if (idx === activeIdx) {
+    if (idx === targetPlateIdx) {
       block.forEach((line, dr) => {
         const r = r0 + dr
         if (r >= targetR) return
@@ -645,7 +664,15 @@ export function parsePastedSynergyBlock(
     return { ...pl, raw, blanks }
   })
 
-  return { ...cur, rowDoses, colDoses, plates }
+  return {
+    ...cur,
+    isSample: undefined,
+    title: cur.isSample ? '' : cur.title,
+    rowDoses,
+    colDoses,
+    plates,
+    activePlate: targetPlateIdx,
+  }
 }
 
 /** Piecewise-linear RGB colorscale sampler matching Plotly's colorscale interpolation. */
@@ -1099,18 +1126,15 @@ export function computeSliceDoseResponse(
 
 /**
  * Scan all non-zero fixed doses along both axes ('col' and 'row') and return
- * the slice where positive synergy is most clearly visible (highest peak + broad positive area,
- * preferring fixed doses whose single-agent baseline still retains ≥ 30% signal so curve shift is clear).
+ * the slice (row or column) with the highest average (mean) synergy score.
  */
 export function findBestPositiveSynergySlice(
   res: SynergyResult,
-): { axis: 'col' | 'row'; fixedIdx: number; peakSynergy: number | null } | null {
+): { axis: 'col' | 'row'; fixedIdx: number; meanSynergy: number | null; peakSynergy: number | null } | null {
   const R = res.rowDoses.length
   const C = res.colDoses.length
-  const ctrlR = Math.max(0, res.rowDoses.findIndex((d) => d === 0))
-  const ctrlC = Math.max(0, res.colDoses.findIndex((d) => d === 0))
 
-  interface Cand { axis: 'col' | 'row'; fixedIdx: number; peak: number; score: number; healthy: boolean }
+  interface Cand { axis: 'col' | 'row'; fixedIdx: number; mean: number; peak: number }
   const cands: Cand[] = []
 
   // Fix column c (vary rows)
@@ -1123,11 +1147,9 @@ export function findBestPositiveSynergySlice(
       if (v !== null && v !== undefined && Number.isFinite(v)) vals.push(v)
     }
     if (!vals.length) continue
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length
     const peak = Math.max(...vals)
-    const sumPos = vals.filter((v) => v > 0).reduce((a, b) => a + b, 0)
-    const baseViab = res.viabilityPct[ctrlR]?.[c]
-    const healthy = baseViab === null || baseViab === undefined || baseViab >= 30
-    cands.push({ axis: 'col', fixedIdx: c, peak, score: peak + 0.35 * sumPos, healthy })
+    cands.push({ axis: 'col', fixedIdx: c, mean, peak })
   }
 
   // Fix row r (vary cols)
@@ -1140,23 +1162,22 @@ export function findBestPositiveSynergySlice(
       if (v !== null && v !== undefined && Number.isFinite(v)) vals.push(v)
     }
     if (!vals.length) continue
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length
     const peak = Math.max(...vals)
-    const sumPos = vals.filter((v) => v > 0).reduce((a, b) => a + b, 0)
-    const baseViab = res.viabilityPct[r]?.[ctrlC]
-    const healthy = baseViab === null || baseViab === undefined || baseViab >= 30
-    cands.push({ axis: 'row', fixedIdx: r, peak, score: peak + 0.35 * sumPos, healthy })
+    cands.push({ axis: 'row', fixedIdx: r, mean, peak })
   }
 
   if (!cands.length) return null
-  const pickBest = (list: Cand[]) =>
-    list.length ? list.reduce((a, b) => (b.score > a.score ? b : a)) : null
+  const best = cands.reduce((a, b) =>
+    b.mean > a.mean + 1e-9 || (Math.abs(b.mean - a.mean) <= 1e-9 && b.peak > a.peak) ? b : a,
+  )
 
-  const best =
-    pickBest(cands.filter((x) => x.peak > 0 && x.healthy)) ??
-    pickBest(cands.filter((x) => x.peak > 0)) ??
-    pickBest(cands)
-
-  return best ? { axis: best.axis, fixedIdx: best.fixedIdx, peakSynergy: cleanNum(best.peak) } : null
+  return {
+    axis: best.axis,
+    fixedIdx: best.fixedIdx,
+    meanSynergy: cleanNum(best.mean),
+    peakSynergy: cleanNum(best.peak),
+  }
 }
 
 /**

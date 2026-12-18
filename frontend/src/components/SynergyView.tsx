@@ -240,7 +240,7 @@ export function SynergyView({
     [hasData, effectiveState, result, plotMode, effectiveAxis, safeSliceIdx, sliceNorm],
   )
 
-  const currentSlicePeakSyn = useMemo(() => {
+  const currentSliceMeanSyn = useMemo(() => {
     if (!hasData || plotMode !== 'slice') return null
     const vals: number[] = []
     if (effectiveAxis === 'col') {
@@ -256,7 +256,7 @@ export function SynergyView({
         if (v !== null && v !== undefined && Number.isFinite(v)) vals.push(v)
       }
     }
-    return vals.length ? Math.max(...vals) : null
+    return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null
   }, [hasData, plotMode, effectiveAxis, safeSliceIdx, result])
 
   const sliceTitle = sliceData
@@ -865,7 +865,7 @@ export function SynergyView({
 
   const updateActivePlate = (patch: Partial<SynergyPlate>) => {
     const plates = state.plates.map((pl, idx) => (idx === activeIdx ? { ...pl, ...patch } : pl))
-    onChange({ ...state, plates })
+    onChange({ ...state, isSample: undefined, plates })
   }
 
   const updateCell = (r: number, c: number, val: string) => {
@@ -926,17 +926,17 @@ export function SynergyView({
       return
     }
     const vals = lines[0].split('\t').map((v) => v.trim()).filter((_, i, a) => !(i === a.length - 1 && /^blank$/i.test(a[i])))
-    const dosesEmpty = state.colDoses.every((v) => !v.trim())
+    const dosesEmpty = !!state.isSample || state.colDoses.every((v) => !v.trim())
     const targetC = dosesEmpty && c0 === 0
       ? Math.max(2, Math.min(24, vals.length))
       : Math.max(state.colDoses.length, Math.min(24, c0 + vals.length))
-    const colDoses = Array.from({ length: targetC }, (_, c) => state.colDoses[c] ?? '')
+    const colDoses = Array.from({ length: targetC }, (_, c) => (state.isSample ? '' : (state.colDoses[c] ?? '')))
     vals.forEach((v, i) => { if (c0 + i < targetC) colDoses[c0 + i] = v })
     const plates = state.plates.map((pl) => ({
       ...pl,
       raw: pl.raw.map((row) => Array.from({ length: targetC }, (_, c) => row[c] ?? '')),
     }))
-    onChange({ ...state, colDoses, plates })
+    onChange({ ...state, isSample: undefined, colDoses, plates })
   }
 
   const handleRowDosePaste = (r0: number, e: React.ClipboardEvent) => {
@@ -949,11 +949,11 @@ export function SynergyView({
       return
     }
     const vals = lines.map((l) => l.split('\t')[0].trim())
-    const dosesEmpty = state.rowDoses.every((v) => !v.trim())
+    const dosesEmpty = !!state.isSample || state.rowDoses.every((v) => !v.trim())
     const targetR = dosesEmpty && r0 === 0
       ? Math.max(2, Math.min(24, vals.length))
       : Math.max(state.rowDoses.length, Math.min(24, r0 + vals.length))
-    const rowDoses = Array.from({ length: targetR }, (_, r) => state.rowDoses[r] ?? '')
+    const rowDoses = Array.from({ length: targetR }, (_, r) => (state.isSample ? '' : (state.rowDoses[r] ?? '')))
     vals.forEach((v, i) => { if (r0 + i < targetR) rowDoses[r0 + i] = v })
     const C = state.colDoses.length
     const plates = state.plates.map((pl) => ({
@@ -961,20 +961,20 @@ export function SynergyView({
       raw: Array.from({ length: targetR }, (_, r) => Array.from({ length: C }, (_, c) => pl.raw[r]?.[c] ?? '')),
       blanks: Array.from({ length: targetR }, (_, r) => pl.blanks[r] ?? ''),
     }))
-    onChange({ ...state, rowDoses, plates })
+    onChange({ ...state, isSample: undefined, rowDoses, plates })
   }
 
   const applyShape = () => {
     const R = Math.max(2, Math.min(24, Math.round(nRows) || 2))
     const C = Math.max(2, Math.min(24, Math.round(nCols) || 2))
-    const rowDoses = Array.from({ length: R }, (_, r) => state.rowDoses[r] ?? String(r === 0 ? 0 : r))
-    const colDoses = Array.from({ length: C }, (_, c) => state.colDoses[c] ?? String(c === 0 ? 0 : c))
+    const rowDoses = Array.from({ length: R }, (_, r) => state.rowDoses[r] ?? '')
+    const colDoses = Array.from({ length: C }, (_, c) => state.colDoses[c] ?? '')
     const plates = state.plates.map((pl) => ({
       ...pl,
       raw: Array.from({ length: R }, (_, r) => Array.from({ length: C }, (_, c) => pl.raw[r]?.[c] ?? '')),
       blanks: Array.from({ length: R }, (_, r) => pl.blanks[r] ?? ''),
     }))
-    onChange({ ...state, rowDoses, colDoses, plates })
+    onChange({ ...state, isSample: undefined, rowDoses, colDoses, plates })
   }
 
   const handleFileImport = async (f: File) => {
@@ -1147,6 +1147,18 @@ export function SynergyView({
       {sidebarOpen && (
         <aside className="sidebar">
           <div className="sb-section">
+            <div className="sb-field">
+              <label>{t('model')}</label>
+              <select value={state.method} onChange={(e) => setField('method', e.target.value as SynergyMethod)}>
+                <option value="bliss">Bliss Independence</option>
+                <option value="hsa">HSA (Highest Single Agent)</option>
+                <option value="loewe">Loewe Additivity</option>
+                <option value="zip">ZIP (Zero Interaction Potency)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="sb-section">
             <div className="sec-title">{t('platesSec')} ({state.plates.length})</div>
 
             <div className={`run-folder ${platesOpen ? 'open' : ''}`}>
@@ -1210,89 +1222,6 @@ export function SynergyView({
             </div>
           </div>
 
-          <div className="sb-section">
-            <div className="sec-title">{t('synergySettingsSec')}</div>
-            <div className="sb-field">
-              <label>{t('model')}</label>
-              <select value={state.method} onChange={(e) => setField('method', e.target.value as SynergyMethod)}>
-                <option value="bliss">Bliss Independence</option>
-                <option value="hsa">HSA (Highest Single Agent)</option>
-                <option value="loewe">Loewe Additivity</option>
-                <option value="zip">ZIP (Zero Interaction Potency)</option>
-              </select>
-            </div>
-            <div className="sb-field">
-              <label>{t('input')}</label>
-              <select value={state.inputMode} onChange={(e) => setField('inputMode', e.target.value as SynergyInputMode)}>
-                <option value="raw_viability">Raw absorbance/RLU (higher = 100%)</option>
-                <option value="viability_pct">% (0–100)</option>
-                <option value="inhibition_pct">% Inhibition (0–100)</option>
-              </select>
-            </div>
-            <div className="sb-field">
-              <label>Blank</label>
-              <select value={state.blankMode} onChange={(e) => setField('blankMode', e.target.value as BlankMode)}>
-                <option value="row">Per-row blank col</option>
-                <option value="mean">Mean of blanks</option>
-                <option value="fixed">Fixed value</option>
-                <option value="none">None (already subtracted)</option>
-              </select>
-            </div>
-            {state.blankMode === 'fixed' && (
-              <div className="sb-field">
-                <label>Fixed Blank</label>
-                <input value={state.fixedBlank} onChange={(e) => setField('fixedBlank', e.target.value)} placeholder="0.08" />
-              </div>
-            )}
-            <div className="sb-field">
-              <label>{t('grid')}</label>
-              <div className="sb-inline">
-                <input type="number" min={2} max={24} value={nRows} onChange={(e) => setNRows(+e.target.value)} />
-                <span>×</span>
-                <input type="number" min={2} max={24} value={nCols} onChange={(e) => setNCols(+e.target.value)} />
-                <button type="button" className="btn btn-sm" onClick={applyShape}>{t('apply')}</button>
-              </div>
-            </div>
-            <div className="sb-field">
-              <label>{lang === 'kr' ? '계산 모드' : 'Aggregation'}</label>
-              <div className="seg-2">
-                <button type="button" className={aggMode === 'single' ? 'active' : ''} onClick={() => setAggMode('single')}>
-                  {t('singleData')}
-                </button>
-                <button type="button" className={aggMode === 'average' ? 'active' : ''} onClick={() => setAggMode('average')}>
-                  {t('average')}{state.plates.length > 1 ? ` (n=${state.plates.length})` : ''}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="sb-section">
-            <div className="sec-title">{t('drugsAxesSec')}</div>
-            <div className="sb-row-drug">
-              <div className="sb-field">
-                <label>{t('vertDrug')}</label>
-                <input value={state.drugRow} onChange={(e) => setField('drugRow', e.target.value)} />
-              </div>
-              <div className="sb-field sb-unit">
-                <label>{t('unit')}</label>
-                <input value={state.rowUnit} onChange={(e) => setField('rowUnit', e.target.value)} />
-              </div>
-            </div>
-            <div className="sb-row-drug">
-              <div className="sb-field">
-                <label>{t('horizDrug')}</label>
-                <input value={state.drugCol} onChange={(e) => setField('drugCol', e.target.value)} />
-              </div>
-              <div className="sb-field sb-unit">
-                <label>{t('unit')}</label>
-                <input value={state.colUnit} onChange={(e) => setField('colUnit', e.target.value)} />
-              </div>
-            </div>
-            <button type="button" className="btn btn-sm" onClick={swapDrugNames} title={t('swapDrugsTip')}>
-              {t('swapDrugs')}
-            </button>
-          </div>
-
           <div className="privacy-box">
             <span>🔒</span>
             <span>{t('privacyNotice')}</span>
@@ -1325,6 +1254,69 @@ export function SynergyView({
             </div>
 
             <div className="card-body">
+              {/* Matrix Table Setup (Order: Input → Grid → Drugs & Axes → Blank) */}
+              <div className="matrix-setup">
+                <div className="matrix-setup-row">
+                  <label className="matrix-setup-field ms-grow">
+                    {t('input')}
+                    <select value={state.inputMode} onChange={(e) => setField('inputMode', e.target.value as SynergyInputMode)}>
+                      <option value="raw_viability">Raw absorbance/RLU (higher = 100%)</option>
+                      <option value="viability_pct">% (0–100)</option>
+                      <option value="inhibition_pct">% Inhibition (0–100)</option>
+                    </select>
+                  </label>
+                  <div className="matrix-setup-field">
+                    <span>{t('grid')}</span>
+                    <div className="matrix-setup-inline">
+                      <input type="number" min={2} max={24} value={nRows} onChange={(e) => setNRows(+e.target.value)} aria-label="Rows" />
+                      <span>×</span>
+                      <input type="number" min={2} max={24} value={nCols} onChange={(e) => setNCols(+e.target.value)} aria-label="Cols" />
+                      <button type="button" className="btn btn-sm" onClick={applyShape}>{t('apply')}</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="matrix-setup-row">
+                  <label className="matrix-setup-field ms-drug">
+                    {t('vertDrug')}
+                    <input value={state.drugRow} onChange={(e) => setField('drugRow', e.target.value)} />
+                  </label>
+                  <label className="matrix-setup-field ms-unit">
+                    {t('unit')}
+                    <input value={state.rowUnit} onChange={(e) => setField('rowUnit', e.target.value)} />
+                  </label>
+                  <label className="matrix-setup-field ms-drug">
+                    {t('horizDrug')}
+                    <input value={state.drugCol} onChange={(e) => setField('drugCol', e.target.value)} />
+                  </label>
+                  <label className="matrix-setup-field ms-unit">
+                    {t('unit')}
+                    <input value={state.colUnit} onChange={(e) => setField('colUnit', e.target.value)} />
+                  </label>
+                  <button type="button" className="btn btn-sm" onClick={swapDrugNames} title={t('swapDrugsTip')}>
+                    {t('swapDrugs')}
+                  </button>
+                </div>
+
+                <div className="matrix-setup-row">
+                  <label className="matrix-setup-field ms-grow">
+                    {t('blank')}
+                    <select value={state.blankMode} onChange={(e) => setField('blankMode', e.target.value as BlankMode)}>
+                      <option value="row">Per-row blank col</option>
+                      <option value="mean">Mean of blanks</option>
+                      <option value="fixed">Fixed value</option>
+                      <option value="none">None (already subtracted)</option>
+                    </select>
+                  </label>
+                  {state.blankMode === 'fixed' && (
+                    <label className="matrix-setup-field" style={{ width: 92 }}>
+                      Fixed Blank
+                      <input value={state.fixedBlank} onChange={(e) => setField('fixedBlank', e.target.value)} placeholder="0.08" />
+                    </label>
+                  )}
+                </div>
+              </div>
+
               {scanOutliers && (
                 <div className="outlier-bar">
                   <div className="outlier-bar-top">
@@ -1435,7 +1427,7 @@ export function SynergyView({
                               onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, -1, c)}
                               onChange={(e) => {
                                 const colDoses = state.colDoses.map((v, i) => (i === c ? e.target.value : v))
-                                onChange({ ...state, colDoses })
+                                onChange({ ...state, isSample: undefined, colDoses })
                               }}
                             />
                           </th>
@@ -1457,7 +1449,7 @@ export function SynergyView({
                               onKeyDown={(e) => handleGridKeyNav(e, synTableRef.current, r, -1)}
                               onChange={(e) => {
                                 const rowDoses = state.rowDoses.map((v, i) => (i === r ? e.target.value : v))
-                                onChange({ ...state, rowDoses })
+                                onChange({ ...state, isSample: undefined, rowDoses })
                               }}
                             />
                           </td>
@@ -1557,6 +1549,17 @@ export function SynergyView({
               <div className="syn-right-head">
                 <input className="syn-title-input" value={state.title} placeholder="Heatmap title"
                   onChange={(e) => setField('title', e.target.value)} />
+                <div className="agg-inline">
+                  <span>{lang === 'kr' ? '계산 모드' : 'Aggregation'}</span>
+                  <div className="seg-2">
+                    <button type="button" className={aggMode === 'single' ? 'active' : ''} onClick={() => setAggMode('single')}>
+                      {t('singleData')}
+                    </button>
+                    <button type="button" className={aggMode === 'average' ? 'active' : ''} onClick={() => setAggMode('average')}>
+                      {t('average')}{state.plates.length > 1 ? ` (n=${state.plates.length})` : ''}
+                    </button>
+                  </div>
+                </div>
                 {hasCustomLayout && (
                   <button type="button" className="btn btn-sm" onClick={resetCurrentElementPositions}>
                     {t('resetElementPos')}
@@ -1704,7 +1707,7 @@ export function SynergyView({
                       className={`slice-mode-btn ${sliceAutoMode === 'pos_synergy' ? 'active' : ''}`}
                       disabled={!bestPosSlice}
                       onClick={() => setSliceAutoMode('pos_synergy')}
-                      title={lang === 'kr' ? '양의 시너지(+Synergy)가 가장 잘 보이는 농도 조합으로 이동' : 'Jump to slice where positive synergy is clearest'}
+                      title={lang === 'kr' ? '행 또는 열의 평균 시너지 값이 가장 높은 조합으로 이동' : 'Jump to the row or column with the highest average synergy'}
                     >
                       {t('peakPosSynergy')}
                     </button>
@@ -1721,10 +1724,10 @@ export function SynergyView({
                   <div className="slice-badges">
                     <span><strong>{sliceData.ctrl.name}</strong> IC50: {sliceData.ctrl.ic50 ? `${Number(sliceData.ctrl.ic50.toPrecision(3))} ${sliceData.varyingUnit}` : '—'}</span>
                     <span className="combo-ic50"><strong>{sliceData.combo.name}</strong> IC50: {sliceData.combo.ic50 ? `${Number(sliceData.combo.ic50.toPrecision(3))} ${sliceData.varyingUnit}` : '—'}</span>
-                    {currentSlicePeakSyn !== null && (
+                    {currentSliceMeanSyn !== null && (
                       <span className="syn-peak-badge">
-                        {sliceAutoMode === 'pos_synergy' ? (lang === 'kr' ? '양의 시너지 최대 · ' : 'Best +Syn · ') : ''}
-                        Peak +Syn: <strong>{currentSlicePeakSyn > 0 ? '+' : ''}{currentSlicePeakSyn.toFixed(1)}%</strong>
+                        {sliceAutoMode === 'pos_synergy' ? (lang === 'kr' ? '평균 시너지 최대 · ' : 'Max Avg · ') : ''}
+                        Avg Syn: <strong>{currentSliceMeanSyn > 0 ? '+' : ''}{currentSliceMeanSyn.toFixed(1)}%</strong>
                       </span>
                     )}
                     {sliceData.foldShift && (

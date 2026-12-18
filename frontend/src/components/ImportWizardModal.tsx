@@ -49,6 +49,8 @@ export function ImportWizardModal(props: Props) {
 
   const [rect, setRect] = useState<CellRect>(() => defaultRectFor(firstValidSheetIdx))
   const [blank, setBlank] = useState<BlankSelection>(() => defaultBlankFor(firstValidSheetIdx))
+  const [rectEdited, setRectEdited] = useState(false)
+  const [blankEdited, setBlankEdited] = useState(false)
   const [transpose, setTranspose] = useState(false)
   const [dragging, setDragging] = useState(false)
   const anchorRef = useRef<{ r: number; c: number } | null>(null)
@@ -64,7 +66,7 @@ export function ImportWizardModal(props: Props) {
     () => !(workbook.sheets[firstValidSheetIdx]?.detected?.isPlateReader),
   )
 
-  // Synergy-specific options
+  // Multi-sheet selection (used for BOTH Table/editor and Matrix/synergy)
   const nonEmptyIndices = useMemo(
     () => workbook.sheets.map((s, i) => (s.detected ? i : -1)).filter((i) => i >= 0),
     [workbook],
@@ -80,11 +82,14 @@ export function ImportWizardModal(props: Props) {
   const selectPreviewSheet = (idx: number) => {
     setPreviewIdx(idx)
     const sh = workbook.sheets[idx]
-    if (mode === 'editor') {
+    if (mode === 'editor' && !rectEdited) {
       setRect(defaultRectFor(idx))
+    }
+    if (mode === 'editor' && !blankEdited) {
       setBlank(defaultBlankFor(idx))
+    }
+    if (mode === 'editor') {
       setFirstColIsX(!(sh?.detected?.isPlateReader))
-      setFirstRowIsHeader(false)
     }
   }
 
@@ -133,6 +138,7 @@ export function ImportWizardModal(props: Props) {
 
   const onCellMouseDown = (r: number, c: number, e: React.MouseEvent) => {
     e.preventDefault()
+    setRectEdited(true)
     if (e.shiftKey && anchorRef.current) {
       setRect({ r1: anchorRef.current.r, c1: anchorRef.current.c, r2: r, c2: c })
       return
@@ -148,23 +154,32 @@ export function ImportWizardModal(props: Props) {
   }
 
   const toggleBlankCol = (c: number) => {
+    setBlankEdited(true)
     setBlank((prev) => (prev.kind === 'col' && prev.index === c ? { kind: 'none' } : { kind: 'col', index: c }))
   }
   const toggleBlankRow = (r: number) => {
+    setBlankEdited(true)
     setBlank((prev) => (prev.kind === 'row' && prev.index === r ? { kind: 'none' } : { kind: 'row', index: r }))
   }
 
-  const toggleSynergySheet = (idx: number) => {
+  const toggleSelectedSheet = (idx: number) => {
     setSelectedSheets((prev) =>
       prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx].sort((a, b) => a - b),
     )
-    setPreviewIdx(idx)
+    selectPreviewSheet(idx)
   }
+
+  const dispRows = Math.min(sheet?.nRows ?? 0, Math.max(60, normRect.r2 + 8), 120)
+  const dispCols = Math.min(sheet?.nCols ?? 0, Math.max(16, normRect.c2 + 4), 32)
+  const multiSheet = workbook.sheets.length > 1
 
   const handleConfirm = () => {
     if (mode === 'editor') {
       props.onConfirmEditor({
         sheetIndex: previewIdx,
+        sheetIndices: multiSheet ? selectedSheets : [previewIdx],
+        useAutoRectPerSheet: !rectEdited,
+        useAutoBlankPerSheet: !blankEdited,
         rect: normRect,
         blank,
         transpose,
@@ -187,10 +202,6 @@ export function ImportWizardModal(props: Props) {
       })
     }
   }
-
-  const dispRows = Math.min(sheet?.nRows ?? 0, Math.max(60, normRect.r2 + 8), 120)
-  const dispCols = Math.min(sheet?.nCols ?? 0, Math.max(16, normRect.c2 + 4), 32)
-  const multiSheet = workbook.sheets.length > 1
 
   const blankSummary =
     blank.kind === 'col' ? `Col ${colLetter(blank.index)}`
@@ -215,7 +226,7 @@ export function ImportWizardModal(props: Props) {
           <button type="button" className="modal-close" onClick={onCancel} aria-label="Close">×</button>
         </div>
 
-        {/* Step 1: Sheet selection (shown whenever workbook has > 1 sheet) */}
+        {/* Step 1: Multi-sheet selection (shown whenever workbook has > 1 sheet, for BOTH Table and Matrix) */}
         {multiSheet && (
           <div className="import-section">
             <div className="import-section-head">
@@ -224,48 +235,34 @@ export function ImportWizardModal(props: Props) {
                   ? (lang === 'kr'
                     ? `1. Replicate로 불러올 시트 선택 (${selectedSheets.length}개 선택됨 → ${selectedSheets.length} Replicates)`
                     : `1. Select sheets for replicates (${selectedSheets.length} selected → ${selectedSheets.length} Replicates)`)
-                  : t('selectSheetEditor')}
+                  : (lang === 'kr'
+                    ? `1. 불러올 데이터 시트 선택 (${selectedSheets.length}개 선택됨 → 좌측 목록에 추가)`
+                    : `1. Select data sheets to import (${selectedSheets.length} selected → added to sidebar)`)}
               </strong>
-              {mode === 'synergy' && (
-                <div className="import-quick-btns">
-                  <button type="button" onClick={() => setSelectedSheets(nonEmptyIndices)}>{t('allNonEmpty')}</button>
-                  <button type="button" onClick={() => setSelectedSheets([])}>{t('clear')}</button>
-                </div>
-              )}
+              <div className="import-quick-btns">
+                <button type="button" onClick={() => setSelectedSheets(nonEmptyIndices)}>{t('allNonEmpty')}</button>
+                <button type="button" onClick={() => setSelectedSheets([])}>{t('clear')}</button>
+              </div>
             </div>
             <div className="sheet-pills">
               {workbook.sheets.map((sh, idx) => {
                 const empty = sh.nRows === 0 || sh.nCols === 0
                 const label = sh.note ? `${sh.name} (${sh.note})` : sh.name
-                if (mode === 'synergy') {
-                  const checked = selectedSheets.includes(idx)
-                  return (
-                    <div key={idx} className={`sheet-pill ${checked ? 'selected' : ''} ${previewIdx === idx ? 'previewing' : ''} ${empty ? 'empty' : ''}`}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={empty}
-                        onChange={() => toggleSynergySheet(idx)}
-                        aria-label={`Select ${label}`}
-                      />
-                      <button type="button" onClick={() => setPreviewIdx(idx)} title="Click to preview this sheet">
-                        {label}
-                        {empty && <small> (empty)</small>}
-                      </button>
-                    </div>
-                  )
-                }
+                const checked = selectedSheets.includes(idx)
                 return (
-                  <button
-                    key={idx}
-                    type="button"
-                    disabled={empty}
-                    className={`sheet-pill-btn ${previewIdx === idx ? 'active' : ''} ${empty ? 'empty' : ''}`}
-                    onClick={() => selectPreviewSheet(idx)}
-                  >
-                    {label}
-                    {empty && <small> (empty)</small>}
-                  </button>
+                  <div key={idx} className={`sheet-pill ${checked ? 'selected' : ''} ${previewIdx === idx ? 'previewing' : ''} ${empty ? 'empty' : ''}`}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={empty}
+                      onChange={() => toggleSelectedSheet(idx)}
+                      aria-label={`Select ${label}`}
+                    />
+                    <button type="button" onClick={() => selectPreviewSheet(idx)} title="Click to preview this sheet">
+                      {label}
+                      {empty && <small> (empty)</small>}
+                    </button>
+                  </div>
                 )
               })}
             </div>
@@ -385,6 +382,7 @@ export function ImportWizardModal(props: Props) {
               <select
                 value={blank.kind}
                 onChange={(e) => {
+                  setBlankEdited(true)
                   const k = e.target.value as BlankSelection['kind']
                   if (k === 'none') setBlank({ kind: 'none' })
                   else if (k === 'col') setBlank({ kind: 'col', index: normRect.c2 })
@@ -401,7 +399,7 @@ export function ImportWizardModal(props: Props) {
                 Blank Col
                 <select
                   value={blank.index}
-                  onChange={(e) => setBlank({ kind: 'col', index: +e.target.value })}
+                  onChange={(e) => { setBlankEdited(true); setBlank({ kind: 'col', index: +e.target.value }) }}
                 >
                   {Array.from({ length: Math.max(1, sheet?.nCols ?? 1) }, (_, c) => (
                     <option key={c} value={c}>Col {colLetter(c)}</option>
@@ -414,7 +412,7 @@ export function ImportWizardModal(props: Props) {
                 Blank Row
                 <select
                   value={blank.index}
-                  onChange={(e) => setBlank({ kind: 'row', index: +e.target.value })}
+                  onChange={(e) => { setBlankEdited(true); setBlank({ kind: 'row', index: +e.target.value }) }}
                 >
                   {Array.from({ length: Math.max(1, sheet?.nRows ?? 1) }, (_, r) => (
                     <option key={r} value={r}>Row {r + 1}</option>
@@ -440,6 +438,8 @@ export function ImportWizardModal(props: Props) {
               onClick={() => {
                 setRect(defaultRectFor(previewIdx))
                 setBlank(defaultBlankFor(previewIdx))
+                setRectEdited(false)
+                setBlankEdited(false)
               }}
             >
               {t('autoDetect')}
@@ -559,14 +559,16 @@ export function ImportWizardModal(props: Props) {
           <button
             type="button"
             className="primary"
-            disabled={mode === 'synergy' ? selectedSheets.length === 0 : !sheet || sheet.nRows === 0}
+            disabled={multiSheet ? selectedSheets.length === 0 : (!sheet || sheet.nRows === 0)}
             onClick={handleConfirm}
           >
             {mode === 'synergy'
               ? isTargetPlate
                 ? (lang === 'kr' ? `확인 (${props.targetPlateName || '현재 Plate'}에 적용)` : `Confirm (Apply to ${props.targetPlateName || 'Plate'})`)
                 : (lang === 'kr' ? `확인 (${selectedSheets.length}개 Replicate 적용)` : `Confirm (${selectedSheets.length} Replicates)`)
-              : t('confirmEditor')}
+              : multiSheet && selectedSheets.length > 1
+                ? (lang === 'kr' ? `확인 (${selectedSheets.length}개 시트 불러오기)` : `Confirm (${selectedSheets.length} Sheets)`)
+                : t('confirmEditor')}
           </button>
         </div>
       </div>

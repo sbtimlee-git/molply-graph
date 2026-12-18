@@ -407,6 +407,11 @@ export function extractRect(grid: string[][], rect: CellRect): string[][] {
 
 export interface EditorImportConfig {
   sheetIndex: number
+  /** Optional multiple sheet indices to import at once in Table (Editor) mode. */
+  sheetIndices?: number[]
+  /** When importing multiple sheets and user kept auto-detect, use each sheet's own auto-detected rect/blank. */
+  useAutoRectPerSheet?: boolean
+  useAutoBlankPerSheet?: boolean
   rect: CellRect
   blank: BlankSelection
   transpose?: boolean
@@ -529,6 +534,45 @@ export function buildEditorProjectFromSelection(
   return proj
 }
 
+/** Build one Project per selected sheet when importing a multi-sheet workbook into Table mode. */
+export function buildEditorProjectsFromSelection(
+  wb: ParsedWorkbook,
+  cfg: EditorImportConfig,
+): { name: string; project: Project }[] {
+  const indices = cfg.sheetIndices?.length ? cfg.sheetIndices : [cfg.sheetIndex]
+  const out: { name: string; project: Project }[] = []
+  for (const idx of indices) {
+    const sh = wb.sheets[idx]
+    if (!sh || sh.nRows === 0 || sh.nCols === 0) continue
+    const useAutoR = !!cfg.useAutoRectPerSheet && idx !== cfg.sheetIndex && !!sh.detected
+    const useAutoB = !!cfg.useAutoBlankPerSheet && idx !== cfg.sheetIndex && !!sh.detected
+    const rect = normalizeRect(useAutoR ? sh.detected!.rect : cfg.rect, sh.nRows, sh.nCols)
+    const blank = useAutoB ? sh.detected!.blank : cfg.blank
+    // Recompute groups if auto-detected rect on another sheet has a different effective column count
+    let groups = cfg.groups
+    if (useAutoR) {
+      const selR = rect.r2 - rect.r1 + 1
+      const selC = rect.c2 - rect.c1 + 1
+      const bInC = blank.kind === 'col' && blank.index >= rect.c1 && blank.index <= rect.c2 ? 1 : 0
+      const bInR = blank.kind === 'row' && blank.index >= rect.r1 && blank.index <= rect.r2 ? 1 : 0
+      const effCols = cfg.transpose ? Math.max(1, selR - bInR) : Math.max(1, selC - bInC)
+      const yCols = Math.max(1, effCols - (cfg.tableType !== 'column' && cfg.firstColIsX ? 1 : 0))
+      const k = cfg.format === 'replicates' ? Math.max(1, cfg.replicates) : 3
+      groups = Math.max(1, Math.ceil(yCols / k))
+    }
+    const project = buildEditorProjectFromSelection(wb, {
+      ...cfg,
+      sheetIndex: idx,
+      rect,
+      blank,
+      groups,
+    })
+    const name = sh.note ? `${sh.name} (${sh.note})` : sh.name
+    out.push({ name, project })
+  }
+  return out
+}
+
 export interface SynergyImportConfig {
   sheetIndices: number[]
   rect: CellRect
@@ -588,14 +632,21 @@ export function buildSynergyStateFromSelection(
     return ''
   })
 
+  // Only preserve existing doses when pasting an additional replicate into the user's OWN non-sample dataset.
+  // Never let example doses linger when importing a new file or pasting over the built-in example.
+  const keepExistingDoses = cfg.targetPlateIndex !== undefined && !cur.isSample
   const rawColDoses = cfg.transpose ? origRowDoses : origColDoses
   const rawRowDoses = cfg.transpose ? origColDoses : origRowDoses
   const colDoses = rawColDoses.some((v) => v.trim() !== '')
     ? rawColDoses
-    : Array.from({ length: clampedCols }, (_, c) => (cur.colDoses.length === clampedCols ? (cur.colDoses[c] ?? '') : ''))
+    : keepExistingDoses && cur.colDoses.length === clampedCols
+      ? cur.colDoses.slice(0, clampedCols)
+      : Array<string>(clampedCols).fill('')
   const rowDoses = rawRowDoses.some((v) => v.trim() !== '')
     ? rawRowDoses
-    : Array.from({ length: dataRows }, (_, r) => (cur.rowDoses.length === dataRows ? (cur.rowDoses[r] ?? '') : ''))
+    : keepExistingDoses && cur.rowDoses.length === dataRows
+      ? cur.rowDoses.slice(0, dataRows)
+      : Array<string>(dataRows).fill('')
 
   // Determine effective blank orientation after optional transpose
   const effBlankKind: BlankSelection['kind'] =
@@ -648,8 +699,8 @@ export function buildSynergyStateFromSelection(
       : effBlankKind === 'row' ? 'mean'
         : (cur.blankMode === 'row' || cur.blankMode === 'mean' ? 'none' : cur.blankMode)
 
-  // If pasting into a specific active plate (e.g. user clicked "+ Rep" and pasted into Rep 2), keep other plates!
-  if (cfg.targetPlateIndex !== undefined && chosen.length === 1) {
+  // If pasting into a specific active plate of the user's OWN dataset (not over example), keep other plates!
+  if (cfg.targetPlateIndex !== undefined && chosen.length === 1 && !cur.isSample) {
     const tIdx = Math.min(Math.max(0, cfg.targetPlateIndex), cur.plates.length - 1)
     const plates = cur.plates.map((pl, idx) => {
       if (idx === tIdx) return buildPlate(chosen[0], pl.name)
@@ -663,6 +714,7 @@ export function buildSynergyStateFromSelection(
     })
     return {
       ...cur,
+      isSample: undefined,
       rowDoses,
       colDoses,
       plates,
@@ -671,10 +723,13 @@ export function buildSynergyStateFromSelection(
     }
   }
 
-  const plates: SynergyPlate[] = chosen.map((sh) => buildPlate(sh))
+  const plates: SynergyPlate[] = chosen.map((sh, i) =>
+    buildPlate(sh, wb.fileName === 'Clipboard (Paste)' ? `Rep ${i + 1}` : undefined),
+  )
   return {
     ...cur,
-    title: wb.fileName === 'Clipboard (Paste)' ? cur.title : wb.fileName.replace(/\.[^.]+$/, ''),
+    isSample: undefined,
+    title: wb.fileName === 'Clipboard (Paste)' ? (cur.isSample ? '' : cur.title) : wb.fileName.replace(/\.[^.]+$/, ''),
     rowDoses,
     colDoses,
     plates,
