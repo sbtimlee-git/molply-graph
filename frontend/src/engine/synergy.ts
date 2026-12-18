@@ -676,13 +676,23 @@ const VIAB_COLOR_STOPS: [number, [number, number, number]][] = [
   [1, [8, 29, 88]],        // #081d58
 ]
 
+export interface SynergySvgLayoutOverride {
+  titlePos?: { x: number; y: number } | null
+  cbPos?: { x: number; y: number } | null
+  cbLen?: number | null
+}
+
 /** Pure TS vector SVG renderer for the 2D annotated Synergy Heatmap (for instant 300 dpi PNG/SVG/PDF export). */
-export function renderSynergyToSvg(st: SynergyState, res: SynergyResult): { svg: string; width: number; height: number } {
+export function renderSynergyToSvg(
+  st: SynergyState,
+  res: SynergyResult,
+  override?: SynergySvgLayoutOverride,
+): { svg: string; width: number; height: number } {
   const R = res.rowDoses.length
   const C = res.colDoses.length
   const showSd = res.nReplicates > 1
   const cell = showSd ? 60 : 52
-  const mL = 86, mR = 92, mT = 46, mB = 64
+  const mL = 86, mR = 88, mT = 46, mB = 64
   const pW = C * cell, pH = R * cell
   const W = mL + pW + mR, H = mT + pH + mB
 
@@ -699,9 +709,10 @@ export function renderSynergyToSvg(st: SynergyState, res: SynergyResult): { svg:
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const parts: string[] = []
 
-  if (st.title) {
-    parts.push(`<text x="${mL + pW / 2}" y="26" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(st.title)}</text>`)
-  }
+  const titleText = st.title || `${st.drugRow} × ${st.drugCol}`
+  const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + 12)) : 26
+  parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
 
   for (let r = 0; r < R; r++) {
     for (let c = 0; c < C; c++) {
@@ -737,7 +748,11 @@ export function renderSynergyToSvg(st: SynergyState, res: SynergyResult): { svg:
   }
   parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
 
-  const cbX = mL + pW + 18, cbW = 16
+  const cbW = 16
+  const cbH = override?.cbLen ? Math.max(60, Math.min(pH, pH * override.cbLen)) : pH
+  const cbX = override?.cbPos ? Math.max(8, Math.min(W - 64, override.cbPos.x * W)) : mL + pW + 12
+  const cbCenterY = override?.cbPos ? Math.max(cbH / 2 + 8, Math.min(H - cbH / 2 - 8, (1 - override.cbPos.y) * H)) : mT + pH / 2
+  const cbY = cbCenterY - cbH / 2
   parts.push(`<defs><linearGradient id="synGrad" x1="0" y1="0" x2="0" y2="1">
     <stop offset="0%" stop-color="#67001f"/>
     <stop offset="25%" stop-color="#ef6548"/>
@@ -745,13 +760,14 @@ export function renderSynergyToSvg(st: SynergyState, res: SynergyResult): { svg:
     <stop offset="75%" stop-color="#4292c6"/>
     <stop offset="100%" stop-color="#08306b"/>
   </linearGradient></defs>`)
-  parts.push(`<rect x="${cbX}" y="${mT}" width="${cbW}" height="${pH}" fill="url(#synGrad)" stroke="#cbd5e1" stroke-width="0.8"/>`)
+  parts.push(`<rect x="${cbX.toFixed(1)}" y="${cbY.toFixed(1)}" width="${cbW}" height="${cbH.toFixed(1)}" fill="url(#synGrad)" stroke="#cbd5e1" stroke-width="0.8"/>`)
   for (const [frac, val] of [[0, absMax], [0.25, absMax / 2], [0.5, 0], [0.75, -absMax / 2], [1, -absMax]] as [number, number][]) {
-    const ty = mT + frac * pH
-    parts.push(`<line x1="${cbX + cbW}" y1="${ty}" x2="${cbX + cbW + 4}" y2="${ty}" stroke="#000" stroke-width="1.2"/>`)
-    parts.push(`<text x="${cbX + cbW + 7}" y="${ty + 4}" font-size="10.5" font-weight="600" fill="#0f172a">${val.toFixed(0)}</text>`)
+    const ty = cbY + frac * cbH
+    parts.push(`<line x1="${(cbX + cbW).toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(cbX + cbW + 4).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#000" stroke-width="1.2"/>`)
+    parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + 4).toFixed(1)}" font-size="10.5" font-weight="600" fill="#0f172a">${val.toFixed(0)}</text>`)
   }
-  parts.push(`<text x="${W - 14}" y="${mT + pH / 2}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a" transform="rotate(-90 ${W - 14} ${mT + pH / 2})">Synergy Score (%)</text>`)
+  const cbLabelX = Math.min(W - 12, cbX + cbW + 42)
+  parts.push(`<text x="${cbLabelX.toFixed(1)}" y="${cbCenterY.toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a" transform="rotate(-90 ${cbLabelX.toFixed(1)} ${cbCenterY.toFixed(1)})">Synergy Score (%)</text>`)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
 <rect width="100%" height="100%" fill="white"/>
@@ -761,19 +777,25 @@ ${parts.join('\n')}
 }
 
 /** Pure TS vector SVG renderer for the 2D % Heatmap (exact YlGnBu colorscale matching on-screen view). */
-export function renderViabilityToSvg(st: SynergyState, res: SynergyResult): { svg: string; width: number; height: number } {
+export function renderViabilityToSvg(
+  st: SynergyState,
+  res: SynergyResult,
+  override?: SynergySvgLayoutOverride,
+): { svg: string; width: number; height: number } {
   const R = res.rowDoses.length
   const C = res.colDoses.length
   const showSd = res.nReplicates > 1
   const cell = showSd ? 60 : 52
-  const mL = 86, mR = 84, mT = 46, mB = 64
+  const mL = 86, mR = 80, mT = 46, mB = 64
   const pW = C * cell, pH = R * cell
   const W = mL + pW + mR, H = mT + pH + mB
 
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const parts: string[] = []
   const titleText = `${st.title || 'Dose–response'} — %${showSd ? ` (n=${res.nReplicates})` : ''}`
-  parts.push(`<text x="${mL + pW / 2}" y="26" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
+  const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + 12)) : 26
+  parts.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">${esc(titleText)}</text>`)
 
   for (let r = 0; r < R; r++) {
     for (let c = 0; c < C; c++) {
@@ -808,7 +830,11 @@ export function renderViabilityToSvg(st: SynergyState, res: SynergyResult): { sv
   }
   parts.push(`<text x="${mL + pW / 2}" y="${H - 14}" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">${esc(st.drugCol)}${st.colUnit ? ` (${esc(st.colUnit)})` : ''}</text>`)
 
-  const cbX = mL + pW + 18, cbW = 16
+  const cbW = 16
+  const cbH = override?.cbLen ? Math.max(60, Math.min(pH, pH * override.cbLen)) : pH
+  const cbX = override?.cbPos ? Math.max(8, Math.min(W - 54, override.cbPos.x * W)) : mL + pW + 12
+  const cbCenterY = override?.cbPos ? Math.max(cbH / 2 + 16, Math.min(H - cbH / 2 - 8, (1 - override.cbPos.y) * H)) : mT + pH / 2
+  const cbY = cbCenterY - cbH / 2
   parts.push(`<defs><linearGradient id="viabGrad" x1="0" y1="0" x2="0" y2="1">
     <stop offset="0%" stop-color="#081d58"/>
     <stop offset="25%" stop-color="#225ea8"/>
@@ -816,13 +842,13 @@ export function renderViabilityToSvg(st: SynergyState, res: SynergyResult): { sv
     <stop offset="75%" stop-color="#c7e9b4"/>
     <stop offset="100%" stop-color="#ffffd9"/>
   </linearGradient></defs>`)
-  parts.push(`<rect x="${cbX}" y="${mT}" width="${cbW}" height="${pH}" fill="url(#viabGrad)" stroke="#cbd5e1" stroke-width="0.8"/>`)
+  parts.push(`<rect x="${cbX.toFixed(1)}" y="${cbY.toFixed(1)}" width="${cbW}" height="${cbH.toFixed(1)}" fill="url(#viabGrad)" stroke="#cbd5e1" stroke-width="0.8"/>`)
   for (const [frac, val] of [[0, 100], [0.2, 80], [0.4, 60], [0.6, 40], [0.8, 20], [1, 0]] as [number, number][]) {
-    const ty = mT + frac * pH
-    parts.push(`<line x1="${cbX + cbW}" y1="${ty}" x2="${cbX + cbW + 4}" y2="${ty}" stroke="#000" stroke-width="1.2"/>`)
-    parts.push(`<text x="${cbX + cbW + 7}" y="${ty + 4}" font-size="10.5" font-weight="600" fill="#0f172a">${val}</text>`)
+    const ty = cbY + frac * cbH
+    parts.push(`<line x1="${(cbX + cbW).toFixed(1)}" y1="${ty.toFixed(1)}" x2="${(cbX + cbW + 4).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#000" stroke-width="1.2"/>`)
+    parts.push(`<text x="${(cbX + cbW + 7).toFixed(1)}" y="${(ty + 4).toFixed(1)}" font-size="10.5" font-weight="600" fill="#0f172a">${val}</text>`)
   }
-  parts.push(`<text x="${cbX + cbW / 2}" y="${mT - 8}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">%</text>`)
+  parts.push(`<text x="${(cbX + cbW / 2).toFixed(1)}" y="${(cbY - 8).toFixed(1)}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">%</text>`)
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="Arial, Helvetica, sans-serif">
 <rect width="100%" height="100%" fill="white"/>
@@ -1104,6 +1130,7 @@ export function renderSliceToSvg(
   slice: SliceComparison,
   errKind: 'sd' | 'sem',
   title: string,
+  override?: SynergySvgLayoutOverride,
 ): { svg: string; width: number; height: number } {
   const W = 540, H = 400
   const mL = 68, mR = 24, mT = 40, mB = 56
@@ -1165,7 +1192,9 @@ export function renderSliceToSvg(
   // Labels & legend
   g.push(`<text x="${mL + pW / 2}" y="${H - 12}" text-anchor="middle" font-size="12.5" font-weight="700">${esc(slice.varyingDrug)} Concentration${slice.varyingUnit ? ` (${esc(slice.varyingUnit)})` : ''}</text>`)
   g.push(`<text x="18" y="${mT + pH / 2}" text-anchor="middle" font-size="12.5" font-weight="700" transform="rotate(-90 18 ${mT + pH / 2})">${slice.normalizeToZero ? 'Relative (%)' : '%'}</text>`)
-  g.push(`<text x="${mL + pW / 2}" y="22" text-anchor="middle" font-size="14" font-weight="700">${esc(title)}</text>`)
+  const tx = override?.titlePos ? Math.max(40, Math.min(W - 40, override.titlePos.x * W)) : mL + pW / 2
+  const tyTitle = override?.titlePos ? Math.max(18, Math.min(H - 8, (1 - override.titlePos.y) * H + 12)) : 22
+  g.push(`<text x="${tx.toFixed(1)}" y="${tyTitle.toFixed(1)}" text-anchor="middle" font-size="14" font-weight="700">${esc(title)}</text>`)
 
   const lx = mL + pW - 190, ly = mT + 14
   g.push(`<rect x="${lx - 10}" y="${ly - 12}" width="194" height="46" fill="white" fill-opacity="0.9" stroke="#cbd5e1" rx="4"/>`)

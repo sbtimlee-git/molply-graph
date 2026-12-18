@@ -125,6 +125,26 @@ const MESSAGES = {
   autoDetect: { kr: '자동 감지', en: 'Auto-detect' },
   cancel: { kr: '취소', en: 'Cancel' },
   confirmEditor: { kr: '확인 및 데이터 적용', en: 'Confirm & Load' },
+
+  // MolPly-LCMS-unified header, sidebar & interactive layout controls
+  uploadMenu: { kr: '업로드', en: 'Upload' },
+  exportMenu: { kr: '내보내기', en: 'Export' },
+  examplesSec: { kr: '예시', en: 'Examples' },
+  tableSetupSec: { kr: '테이블 설정', en: 'Table Setup' },
+  analysisSec: { kr: '분석 설정', en: 'Analysis' },
+  synergySettingsSec: { kr: '시너지 설정', en: 'Synergy Settings' },
+  drugsAxesSec: { kr: '약물 · 축 정보', en: 'Drugs & Axes' },
+  platesSec: { kr: '플레이트', en: 'Plates' },
+  layoutSettingsSec: { kr: '레이아웃 설정', en: 'Layout Settings' },
+  privacyNotice: {
+    kr: '100% 브라우저 로컬 처리 — 입력한 데이터는 외부 서버로 전송되지 않습니다.',
+    en: '100% Local in Browser — Your data never leaves your computer.',
+  },
+  dragElementsHint: {
+    kr: '제목·Synergy 막대를 클릭해 드래그 이동(막대 하단 핸들로 크기 조절, 방향키 미세조정)',
+    en: 'Click & drag title or colorbar to reposition (drag bottom handle to resize, arrow keys to nudge)',
+  },
+  resetElementPos: { kr: '위치 초기화', en: 'Reset pos' },
 } as const
 
 export type MessageKey = keyof typeof MESSAGES

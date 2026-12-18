@@ -21,7 +21,10 @@ import {
 import { copySvgToClipboard } from './engine/export'
 import { useI18n } from './i18n'
 import { ImportWizardModal } from './components/ImportWizardModal'
+import type { ViewExportActions } from './viewActions'
 import './App.css'
+
+const IS_DEV = import.meta.env.VITE_EDITION === 'dev'
 
 const loadGraphView = () => import('./components/GraphView').then((m) => ({ default: m.GraphView }))
 const loadBarGraph = () => import('./components/BarGraph').then((m) => ({ default: m.BarGraph }))
@@ -56,6 +59,9 @@ export default function App() {
   const [graphVisible, setGraphVisible] = useState(false)
   const [addedFlash, setAddedFlash] = useState(false)
   const [copiedFlash, setCopiedFlash] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(true)
+  const [examplesOpen, setExamplesOpen] = useState(true)
+  const [openMenu, setOpenMenu] = useState<'upload' | 'export' | null>(null)
   const [pendingImport, setPendingImport] = useState<{
     workbook: ParsedWorkbook
     mode: 'editor' | 'synergy'
@@ -66,6 +72,22 @@ export default function App() {
   const dragCounterRef = useRef(0)
   const fileRef = useRef<HTMLInputElement>(null)
   const projRef = useRef<HTMLInputElement>(null)
+  const menuWrapRef = useRef<HTMLDivElement>(null)
+  const childActionsRef = useRef<ViewExportActions | null>(null)
+
+  useEffect(() => {
+    if (!openMenu) return
+    const onDocDown = (e: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) setOpenMenu(null)
+    }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpenMenu(null) }
+    document.addEventListener('mousedown', onDocDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [openMenu])
 
   const isXY = project.tableType === 'xy'
   const layoutState: LayoutState = project.layout ?? defaultLayout()
@@ -126,8 +148,6 @@ export default function App() {
 
   useEffect(() => {
     const unsub = ENGINE === 'pyodide' ? subscribeStatus(setEngineStatus) : undefined
-    // Warm up Python (numpy+scipy) and Plotly JS chunks silently in the background
-    // while the user inspects or edits the data table.
     if (ENGINE === 'pyodide') warmup()
     void loadGraphView()
     void loadBarGraph()
@@ -142,7 +162,7 @@ export default function App() {
       return
     }
     const ctrl = new AbortController()
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       setBusy(true)
       api
         .analyze(request, ctrl.signal)
@@ -154,7 +174,7 @@ export default function App() {
         .finally(() => setBusy(false))
     }, 200)
     return () => {
-      clearTimeout(t)
+      clearTimeout(timer)
       ctrl.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -168,7 +188,7 @@ export default function App() {
       return
     }
     const ctrl = new AbortController()
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       setBusy(true)
       api
         .analyzeGroups(groupsRequest, ctrl.signal)
@@ -180,7 +200,7 @@ export default function App() {
         .finally(() => setBusy(false))
     }, 200)
     return () => {
-      clearTimeout(t)
+      clearTimeout(timer)
       ctrl.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -317,6 +337,44 @@ export default function App() {
     download(new Blob([lines.join('\n')], { type: 'text/csv' }), 'results.csv')
   }
 
+  const triggerGlobalCopy = () => {
+    setOpenMenu(null)
+    if (view === 'editor') void copyGraph()
+    else void childActionsRef.current?.copy()
+  }
+  const triggerGlobalExport = (format: ExportFormat) => {
+    setOpenMenu(null)
+    if (view === 'editor') void exportGraph(format)
+    else void childActionsRef.current?.exportFormat(format)
+  }
+  const triggerGlobalCsv = () => {
+    setOpenMenu(null)
+    if (view === 'editor') exportResults()
+    else childActionsRef.current?.exportCsv?.()
+  }
+
+  const newBlankTable = () => {
+    setOpenMenu(null)
+    if (view === 'synergy') {
+      setSynergyState(blankSynergyState())
+      return
+    }
+    const tt = project.tableType
+    loadSample(blankProject(tt === 'column'
+      ? { tableType: tt, format: 'replicates', groups: 3, replicates: 1, rows: 6 }
+      : { tableType: tt, format: 'replicates', groups: 2, replicates: 3, rows: tt === 'grouped' ? 3 : 8 }))
+    setView('editor')
+  }
+
+  const sampleItems: { id: string; title: string; badge1: string; badge2: string; load: () => Project }[] = [
+    { id: 'rep', title: 'Dose–Response (4PL)', badge1: 'XY', badge2: 'Replicates', load: sampleProject },
+    { id: 'sum', title: 'Mean ± SD, N', badge1: 'XY', badge2: 'Summary', load: sampleSummaryProject },
+    { id: 'bind', title: 'Receptor Binding', badge1: 'XY', badge2: 'Saturation', load: sampleBindingProject },
+    { id: 'enz', title: 'Enzyme Kinetics', badge1: 'XY', badge2: 'Inhibition', load: sampleEnzymeProject },
+    { id: 'col', title: 'One-way ANOVA', badge1: 'Column', badge2: 'Tukey', load: sampleColumnProject },
+    { id: 'grp', title: 'Two-way ANOVA', badge1: 'Grouped', badge2: 'Šídák', load: sampleGroupedProject },
+  ]
+
   return (
     <div
       className="app"
@@ -325,6 +383,11 @@ export default function App() {
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
+      <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) openData(f); e.target.value = '' }} />
+      <input ref={projRef} type="file" hidden accept=".json"
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) openProject(f); e.target.value = '' }} />
+
       {dragOver && (
         <div className="drop-overlay">
           <div className="drop-overlay-box">
@@ -333,216 +396,133 @@ export default function App() {
           </div>
         </div>
       )}
-      <header className="toolbar">
-        <div className="brand">MolPly-Graph</div>
-        <div className="view-tabs" role="tablist">
-          <button className={view === 'editor' ? 'active' : ''} onClick={() => setView('editor')}>{t('navEditor')}</button>
-          <button className={view === 'layout' ? 'active' : ''} onClick={() => setView('layout')}>
-            {t('navLayout')}{layoutState.panels.length ? ` (${layoutState.panels.length})` : ''}
+
+      {/* MolPly-LCMS-unified Sticky 3-Column Header */}
+      <header className="app-header">
+        <div className="brand">
+          <button
+            type="button"
+            className="sidebar-toggle"
+            onClick={() => setSidebarOpen((o) => !o)}
+            title={sidebarOpen ? (lang === 'kr' ? '사이드바 접기' : 'Hide sidebar') : (lang === 'kr' ? '사이드바 열기' : 'Show sidebar')}
+            aria-label="Toggle sidebar"
+          >
+            ☰
           </button>
-          <button className={view === 'synergy' ? 'active' : ''} onClick={() => setView('synergy')}>{t('navSynergy')}</button>
+          <div className="brand-icon">GR</div>
+          <div className="brand-title">
+            MolPly-Graph
+            {IS_DEV && <span className="badge badge-amber">DEV</span>}
+          </div>
         </div>
 
-        <section>
-          <label>{t('file')}</label>
-          <button onClick={() => {
-            const tt = project.tableType
-            loadSample(blankProject(tt === 'column'
-              ? { tableType: tt, format: 'replicates', groups: 3, replicates: 1, rows: 6 }
-              : { tableType: tt, format: 'replicates', groups: 2, replicates: 3, rows: tt === 'grouped' ? 3 : 8 }))
-            setView('editor')
-          }}>
-            {t('newTable')}
+        <nav className="tabs" role="tablist">
+          <button type="button" className={`tab-btn ${view === 'editor' ? 'active' : ''}`} onClick={() => setView('editor')}>
+            {t('navEditor')}
           </button>
-          <select value="" title="Load example data" onChange={(e) => {
-            if (e.target.value === 'rep') loadSample(sampleProject())
-            if (e.target.value === 'sum') loadSample(sampleSummaryProject())
-            if (e.target.value === 'bind') loadSample(sampleBindingProject())
-            if (e.target.value === 'enz') loadSample(sampleEnzymeProject())
-            if (e.target.value === 'col') loadSample(sampleColumnProject())
-            if (e.target.value === 'grp') loadSample(sampleGroupedProject())
-            setView('editor')
-          }}>
-            <option value="" disabled>{t('sampleEllipsis')}</option>
-            <option value="rep">XY: replicates (dose–response)</option>
-            <option value="sum">XY: Mean, SD, N</option>
-            <option value="bind">XY: receptor binding (saturation)</option>
-            <option value="enz">XY: enzyme substrate inhibition</option>
-            <option value="col">Column: one-way ANOVA</option>
-            <option value="grp">Grouped: two-way ANOVA</option>
-          </select>
-          <button onClick={() => fileRef.current?.click()}>{t('importCsvXlsx')}</button>
-          <button onClick={() => projRef.current?.click()}>{t('openProject')}</button>
-          <button
-            onClick={() =>
-              download(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), 'project.molply-graph.json')
-            }
-          >
-            {t('saveProject')}
+          <button type="button" className={`tab-btn ${view === 'synergy' ? 'active' : ''}`} onClick={() => setView('synergy')}>
+            {t('navSynergy')}
           </button>
-          <input ref={fileRef} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) openData(f); e.target.value = '' }} />
-          <input ref={projRef} type="file" hidden accept=".json"
-            onChange={(e) => { const f = e.target.files?.[0]; if (f) openProject(f); e.target.value = '' }} />
-        </section>
+          <button type="button" className={`tab-btn ${view === 'layout' ? 'active' : ''}`} onClick={() => setView('layout')}>
+            {t('navLayout')}{layoutState.panels.length ? ` (${layoutState.panels.length})` : ''}
+          </button>
+        </nav>
 
-        {view === 'editor' && (<>
-        <section>
-          <label>Analysis</label>
-          {isXY ? (<>
-          <select value={project.model} onChange={(e) => set('model', e.target.value)} title={model?.equation}>
-            <option value="none">No fit (data only)</option>
-            {modelGroups.map(([cat, list]) => (
-              <optgroup key={cat} label={cat}>
-                {list.map((m) => (
-                  <option key={m.id} value={m.id}>{m.name}</option>
-                ))}
-              </optgroup>
-            ))}
-            <option value="custom">User-defined equation…</option>
-          </select>
-          <select value={project.xTransform} onChange={(e) => set('xTransform', e.target.value as XTransform)}>
-            <option value="none">X as is</option>
-            <option value="log10">X → log10(X)</option>
-          </select>
-          <select value={project.error} onChange={(e) => set('error', e.target.value as ErrorKind)}>
-            <option value="sem">Mean ± SEM</option>
-            <option value="sd">Mean ± SD</option>
-            <option value="none">Mean only</option>
-          </select>
-          <select value={project.band} onChange={(e) => set('band', e.target.value as Band)}>
-            <option value="none">No band</option>
-            <option value="confidence">95% confidence band</option>
-            <option value="prediction">95% prediction band</option>
-          </select>
-          <select value={project.compare} onChange={(e) => {
-              const compare = e.target.value as CompareMode
-              setProject((p) => ({
-                ...p, compare,
-                compareParam: compare === 'param' && !paramList.includes(p.compareParam) ? paramList[0] ?? '' : p.compareParam,
-              }))
-            }}
-            disabled={project.model === 'none'} title="Compare fits (extra sum-of-squares F test and AICc)">
-            <option value="none">No comparison</option>
-            <option value="models">Compare with another model</option>
-            <option value="shared">One curve for all data sets?</option>
-            <option value="param">Is a parameter the same for all data sets?</option>
-          </select>
-          {project.compare === 'param' && project.model !== 'none' && (
-            <select value={project.compareParam} onChange={(e) => set('compareParam', e.target.value)}
-              title="Parameter shared across data sets (null hypothesis)">
-              {!paramList.includes(project.compareParam) && <option value={project.compareParam} disabled>parameter…</option>}
-              {paramList.map((k) => <option key={k} value={k}>shared {k}?</option>)}
-            </select>
-          )}
-          {project.compare === 'models' && project.model !== 'none' && (
-            <select value={project.compareModel} onChange={(e) => set('compareModel', e.target.value)}
-              title="Alternative model (drawn dashed)">
-              <option value="none" disabled>vs. model…</option>
-              {models.filter((m) => m.id !== project.model).map((m) => (
-                <option key={m.id} value={m.id}>vs. {m.name}</option>
-              ))}
-              {project.model !== 'custom' && <option value="custom">vs. User-defined equation</option>}
-            </select>
-          )}
-          </>) : (<>
-            <select value={project.test} title="Statistical test"
-              onChange={(e) => {
-                const test = e.target.value
-                setProject((p) => ({
-                  ...p, test,
-                  posthoc: test === 'kruskal' ? (p.posthoc === 'none' ? 'none' : 'dunn')
-                    : p.posthoc === 'dunn' ? 'tukey' : p.posthoc,
-                }))
-              }}>
-              {(project.tableType === 'column' ? COLUMN_TESTS : GROUPED_TESTS).map(([id, label]) => (
-                <option key={id} value={id}>{label}</option>
-              ))}
-            </select>
-            {(project.test === 'anova1' || project.test === 'anova2') && (
-              <select value={project.posthoc} onChange={(e) => set('posthoc', e.target.value)} title="Multiple comparisons">
-                <option value="tukey">Tukey (all pairs)</option>
-                {project.test === 'anova1' && <option value="dunnett">Dunnett (vs. first)</option>}
-                <option value="sidak">Šídák</option>
-                <option value="none">No post test</option>
-              </select>
-            )}
-            {project.test === 'kruskal' && (
-              <select value={project.posthoc === 'none' ? 'none' : 'dunn'} onChange={(e) => set('posthoc', e.target.value)}
-                title="Multiple comparisons">
-                <option value="dunn">Dunn's (all pairs)</option>
-                <option value="none">No post test</option>
-              </select>
-            )}
-            <select value={project.groupError} onChange={(e) => set('groupError', e.target.value as GroupError)}>
-              <option value="sem">Mean ± SEM</option>
-              <option value="sd">Mean ± SD</option>
-              <option value="ci95">Mean ± 95% CI</option>
-              <option value="none">Mean only</option>
-            </select>
-            <select value={project.plotKind} onChange={(e) => set('plotKind', e.target.value as PlotKind)}>
-              <option value="bar">Bar graph</option>
-              <option value="dot">Scatter dot plot</option>
-              <option value="box">Box &amp; whiskers</option>
-              <option value="violin">Violin plot</option>
-            </select>
-            {project.plotKind === 'box' && (
-              <select value={project.whiskers} onChange={(e) => set('whiskers', e.target.value as 'minmax' | 'tukey')} title="Whiskers">
-                <option value="minmax">Whiskers: min to max</option>
-                <option value="tukey">Whiskers: Tukey (1.5×IQR)</option>
-              </select>
-            )}
-            <label className="check">
-              <input type="checkbox" checked={project.showPoints} onChange={(e) => set('showPoints', e.target.checked)} />
-              points
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={project.showNs} onChange={(e) => set('showNs', e.target.checked)} />
-              show ns
-            </label>
-          </>)}
-        </section>
+        <div className="header-actions" ref={menuWrapRef}>
+          <div className="lang-switch" role="group" aria-label="Language">
+            <button type="button" className={`lang-btn ${lang === 'kr' ? 'active' : ''}`} onClick={() => setLang('kr')}>KR</button>
+            <button type="button" className={`lang-btn ${lang === 'en' ? 'active' : ''}`} onClick={() => setLang('en')}>EN</button>
+          </div>
 
-        <section>
-          <label>{t('export')}</label>
-          <button onClick={copyGraph} title={t('copyTransparentTip')}>
-            {copiedFlash ? t('copied') : t('copyGraph')}
-          </button>
-          <button onClick={() => exportGraph('png')}>PNG</button>
-          <button onClick={() => exportGraph('svg')}>SVG</button>
-          <button onClick={() => exportGraph('pdf')}>PDF</button>
-          <button onClick={exportResults} disabled={isXY ? !result || project.model === 'none' : !gresult}>{t('resultsCsv')}</button>
-          <button className="layout-add" onClick={addCurrentToLayout} title="Add current graph as a panel in Multi-Graph Layout">
-            {addedFlash ? t('addedToLayout') : t('addToLayout')}
-          </button>
-        </section>
-        </>)}
+          <div className="dropdown">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setOpenMenu((m) => (m === 'upload' ? null : 'upload'))}
+            >
+              {t('uploadMenu')} ▾
+            </button>
+            {openMenu === 'upload' && (
+              <div className="dropdown-menu">
+                <button type="button" onClick={() => { setOpenMenu(null); fileRef.current?.click() }}>
+                  <span>{t('importCsvXlsx')}</span>
+                  <small>.xlsx / .csv</small>
+                </button>
+                <button type="button" onClick={() => { setOpenMenu(null); projRef.current?.click() }}>
+                  <span>{t('openProject')}</span>
+                  <small>.json</small>
+                </button>
+                <div className="dropdown-divider" />
+                <button type="button" onClick={newBlankTable}>
+                  <span>{t('newTable')}</span>
+                  <small>Blank</small>
+                </button>
+              </div>
+            )}
+          </div>
 
-        <div className="lang-toggle view-tabs" role="group" aria-label="Language">
-          <button type="button" className={lang === 'kr' ? 'active' : ''} onClick={() => setLang('kr')}>KR</button>
-          <button type="button" className={lang === 'en' ? 'active' : ''} onClick={() => setLang('en')}>EN</button>
+          <div className="dropdown">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setOpenMenu((m) => (m === 'export' ? null : 'export'))}
+            >
+              {t('exportMenu')} ▾
+            </button>
+            {openMenu === 'export' && (
+              <div className="dropdown-menu">
+                <button type="button" onClick={triggerGlobalCopy}>
+                  <span>{lang === 'kr' ? '그래프 복사 (투명 배경)' : 'Copy Graph (Transparent)'}</span>
+                  <small>PNG</small>
+                </button>
+                <button type="button" onClick={() => triggerGlobalExport('png')}>
+                  <span>{lang === 'kr' ? '그래프 이미지 (PNG)' : 'Graph Image (PNG)'}</span>
+                  <small>.png</small>
+                </button>
+                <button type="button" onClick={() => triggerGlobalExport('svg')}>
+                  <span>{lang === 'kr' ? '벡터 그래픽 (SVG)' : 'Vector Graphic (SVG)'}</span>
+                  <small>.svg</small>
+                </button>
+                <button type="button" onClick={() => triggerGlobalExport('pdf')}>
+                  <span>{lang === 'kr' ? '논문용 PDF' : 'Publication PDF'}</span>
+                  <small>.pdf</small>
+                </button>
+                <div className="dropdown-divider" />
+                {view !== 'layout' && (
+                  <button
+                    type="button"
+                    disabled={view === 'editor' && (isXY ? !result || project.model === 'none' : !gresult)}
+                    onClick={triggerGlobalCsv}
+                  >
+                    <span>{t('resultsCsv')}</span>
+                    <small>.csv</small>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null)
+                    download(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), 'project.molply-graph.json')
+                  }}
+                >
+                  <span>{t('saveProject')}</span>
+                  <small>.json</small>
+                </button>
+                {view === 'editor' && (
+                  <>
+                    <div className="dropdown-divider" />
+                    <button type="button" onClick={() => { setOpenMenu(null); addCurrentToLayout() }}>
+                      <span>{t('addToLayout')}</span>
+                      <small>Layout</small>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
-      {view === 'editor' && isXY && (project.model === 'custom' || (project.compare === 'models' && project.compareModel === 'custom')) && (
-        <div className="custom-eq">
-          <label>
-            Equation
-            <input className="eq" value={project.customEq} spellCheck={false}
-              onChange={(e) => set('customEq', e.target.value)} placeholder="Y = Span*exp(-K*X) + Plateau" />
-          </label>
-          {equationParams(project.customEq).map((k) => (
-            <label key={k} className="init">
-              {k}
-              <input value={project.customInit[k] ?? ''} placeholder="1"
-                onChange={(e) => set('customInit', { ...project.customInit, [k]: e.target.value })} />
-            </label>
-          ))}
-          <span className="hint">
-            Use X and any parameter names · + − * / ^ · exp ln log10 sqrt abs sin cos erf … · initial values (blank = 1)
-          </span>
-        </div>
-      )}
       {engineStatus && (graphVisible || view === 'layout') && (
         <div className="loading"><span className="spinner" />{engineStatus}</div>
       )}
@@ -557,6 +537,8 @@ export default function App() {
             onChange={setSynergyState}
             onDownload={download}
             onError={setError}
+            actionsRef={childActionsRef}
+            sidebarOpen={sidebarOpen}
             onImportFile={(f) => void openImportWizard(f, 'synergy')}
             onPasteBlock={(text, targetPlateIndex, targetPlateName) => {
               setPendingImport({
@@ -577,165 +559,432 @@ export default function App() {
             onEditPanel={editPanel}
             onExportDownload={download}
             onError={setError}
+            actionsRef={childActionsRef}
+            sidebarOpen={sidebarOpen}
           />
         </Suspense>
       ) : (
-      <main className="panes">
-        <div className="pane left">
-          <h2>{t('dataTable')} <small>{TABLE_LABELS[project.tableType]} · {project.tableType === 'column' && project.format === 'replicates' ? 'Raw values' : FORMAT_LABELS[project.format]}</small></h2>
-          <TableSetup project={project} onApply={(shape) => setProject((p) => reshape(p, shape))} />
-          <DataGrid
-            project={project}
-            onChange={setProject}
-            onPasteBlock={(text) => {
-              setPendingImport({
-                workbook: readClipboardTextToWorkbook(text),
-                mode: 'editor',
-              })
-            }}
-          />
-        </div>
-        <div className="pane right">
-          {!graphVisible ? (
-            <div className="graph-launch">
-              <h2>{t('createGraph')}</h2>
-              <p className="launch-sub">{t('createGraphSub')}</p>
-              <div className="launch-form">
-                {isXY ? (<>
-                  <label>
-                    Regression model
-                    <select value={project.model} onChange={(e) => set('model', e.target.value)}>
-                      <option value="none">No fit (data only)</option>
-                      {modelGroups.length > 0 ? modelGroups.map(([cat, list]) => (
-                        <optgroup key={cat} label={cat}>
-                          {list.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-                        </optgroup>
-                      )) : (
-                        <option value={project.model}>{project.model} (loading full list…)</option>
-                      )}
-                      <option value="custom">User-defined equation…</option>
-                    </select>
-                  </label>
-                  <div className="launch-row">
-                    <label>
-                      X transform
-                      <select value={project.xTransform} onChange={(e) => set('xTransform', e.target.value as XTransform)}>
-                        <option value="none">X as is</option>
-                        <option value="log10">X → log10(X)</option>
+        <div className="app-layout">
+          {sidebarOpen && (
+            <aside className="sidebar">
+              <div className="sb-section">
+                <div className="sec-title">{t('tableSetupSec')}</div>
+                <TableSetup project={project} onApply={(shape) => setProject((p) => reshape(p, shape))} />
+              </div>
+
+              <div className="sb-section">
+                <div className="sec-title">{t('analysisSec')}</div>
+                {isXY ? (
+                  <>
+                    <div className="sb-field">
+                      <label>{lang === 'kr' ? '회귀 모델' : 'Regression Model'}</label>
+                      <select value={project.model} onChange={(e) => set('model', e.target.value)} title={model?.equation}>
+                        <option value="none">No fit (data only)</option>
+                        {modelGroups.map(([cat, list]) => (
+                          <optgroup key={cat} label={cat}>
+                            {list.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                          </optgroup>
+                        ))}
+                        <option value="custom">User-defined equation…</option>
                       </select>
-                    </label>
-                    <label>
-                      Error bars
-                      <select value={project.error} onChange={(e) => set('error', e.target.value as ErrorKind)}>
-                        <option value="sem">Mean ± SEM</option>
-                        <option value="sd">Mean ± SD</option>
-                        <option value="none">Mean only</option>
-                      </select>
-                    </label>
-                    <label>
-                      Band
+                    </div>
+                    <div className="sb-row-2">
+                      <div className="sb-field">
+                        <label>{lang === 'kr' ? 'X 변환' : 'X Transform'}</label>
+                        <select value={project.xTransform} onChange={(e) => set('xTransform', e.target.value as XTransform)}>
+                          <option value="none">X as is</option>
+                          <option value="log10">log10(X)</option>
+                        </select>
+                      </div>
+                      <div className="sb-field">
+                        <label>{t('errorBar')}</label>
+                        <select value={project.error} onChange={(e) => set('error', e.target.value as ErrorKind)}>
+                          <option value="sem">Mean ± SEM</option>
+                          <option value="sd">Mean ± SD</option>
+                          <option value="none">Mean only</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="sb-field">
+                      <label>{lang === 'kr' ? '신뢰/예측 구간' : 'Confidence Band'}</label>
                       <select value={project.band} onChange={(e) => set('band', e.target.value as Band)}>
                         <option value="none">No band</option>
-                        <option value="confidence">95% CI band</option>
-                        <option value="prediction">95% prediction</option>
+                        <option value="confidence">95% confidence band</option>
+                        <option value="prediction">95% prediction band</option>
                       </select>
-                    </label>
-                  </div>
-                </>) : (<>
-                  <label>
-                    Graph type
-                    <div className="plot-pills">
-                      {([
-                        ['bar', 'Bar graph'],
-                        ['dot', 'Scatter dot'],
-                        ['box', 'Box & whiskers'],
-                        ['violin', 'Violin plot'],
-                      ] as [PlotKind, string][]).map(([id, lbl]) => (
-                        <button key={id} type="button" className={project.plotKind === id ? 'active' : ''}
-                          onClick={() => set('plotKind', id)}>{lbl}</button>
-                      ))}
                     </div>
-                  </label>
-                  <div className="launch-row">
-                    <label>
-                      Statistical test
-                      <select value={project.test} onChange={(e) => {
-                        const test = e.target.value
-                        setProject((p) => ({
-                          ...p, test,
-                          posthoc: test === 'kruskal' ? (p.posthoc === 'none' ? 'none' : 'dunn')
-                            : p.posthoc === 'dunn' ? 'tukey' : p.posthoc,
-                        }))
-                      }}>
+                    <div className="sb-field">
+                      <label>{lang === 'kr' ? '모델 비교' : 'Compare Fits'}</label>
+                      <select
+                        value={project.compare}
+                        onChange={(e) => {
+                          const compare = e.target.value as CompareMode
+                          setProject((p) => ({
+                            ...p, compare,
+                            compareParam: compare === 'param' && !paramList.includes(p.compareParam) ? paramList[0] ?? '' : p.compareParam,
+                          }))
+                        }}
+                        disabled={project.model === 'none'}
+                      >
+                        <option value="none">No comparison</option>
+                        <option value="models">Compare with another model</option>
+                        <option value="shared">One curve for all data sets?</option>
+                        <option value="param">Is a parameter shared?</option>
+                      </select>
+                    </div>
+                    {project.compare === 'param' && project.model !== 'none' && (
+                      <div className="sb-field">
+                        <label>{lang === 'kr' ? '공유 파라미터' : 'Shared Parameter'}</label>
+                        <select value={project.compareParam} onChange={(e) => set('compareParam', e.target.value)}>
+                          {!paramList.includes(project.compareParam) && <option value={project.compareParam} disabled>parameter…</option>}
+                          {paramList.map((k) => <option key={k} value={k}>shared {k}?</option>)}
+                        </select>
+                      </div>
+                    )}
+                    {project.compare === 'models' && project.model !== 'none' && (
+                      <div className="sb-field">
+                        <label>{lang === 'kr' ? '비교 모델' : 'Alternative Model'}</label>
+                        <select value={project.compareModel} onChange={(e) => set('compareModel', e.target.value)}>
+                          <option value="none" disabled>vs. model…</option>
+                          {models.filter((m) => m.id !== project.model).map((m) => (
+                            <option key={m.id} value={m.id}>vs. {m.name}</option>
+                          ))}
+                          {project.model !== 'custom' && <option value="custom">vs. User-defined equation</option>}
+                        </select>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="sb-field">
+                      <label>{lang === 'kr' ? '그래프 유형' : 'Plot Type'}</label>
+                      <div className="plot-pills">
+                        {([
+                          ['bar', 'Bar'],
+                          ['dot', 'Scatter dot'],
+                          ['box', 'Box'],
+                          ['violin', 'Violin'],
+                        ] as [PlotKind, string][]).map(([id, lbl]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            className={project.plotKind === id ? 'active' : ''}
+                            onClick={() => set('plotKind', id)}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="sb-field">
+                      <label>{lang === 'kr' ? '통계 검정' : 'Statistical Test'}</label>
+                      <select
+                        value={project.test}
+                        onChange={(e) => {
+                          const test = e.target.value
+                          setProject((p) => ({
+                            ...p, test,
+                            posthoc: test === 'kruskal' ? (p.posthoc === 'none' ? 'none' : 'dunn')
+                              : p.posthoc === 'dunn' ? 'tukey' : p.posthoc,
+                          }))
+                        }}
+                      >
                         {(project.tableType === 'column' ? COLUMN_TESTS : GROUPED_TESTS).map(([id, label]) => (
                           <option key={id} value={id}>{label}</option>
                         ))}
                       </select>
-                    </label>
-                    <label>
-                      Error bars
+                    </div>
+                    {(project.test === 'anova1' || project.test === 'anova2') && (
+                      <div className="sb-field">
+                        <label>{lang === 'kr' ? '사후 검정' : 'Post-hoc'}</label>
+                        <select value={project.posthoc} onChange={(e) => set('posthoc', e.target.value)}>
+                          <option value="tukey">Tukey (all pairs)</option>
+                          {project.test === 'anova1' && <option value="dunnett">Dunnett (vs. first)</option>}
+                          <option value="sidak">Šídák</option>
+                          <option value="none">No post test</option>
+                        </select>
+                      </div>
+                    )}
+                    {project.test === 'kruskal' && (
+                      <div className="sb-field">
+                        <label>{lang === 'kr' ? '사후 검정' : 'Post-hoc'}</label>
+                        <select value={project.posthoc === 'none' ? 'none' : 'dunn'} onChange={(e) => set('posthoc', e.target.value)}>
+                          <option value="dunn">Dunn&apos;s (all pairs)</option>
+                          <option value="none">No post test</option>
+                        </select>
+                      </div>
+                    )}
+                    <div className="sb-field">
+                      <label>{t('errorBar')}</label>
                       <select value={project.groupError} onChange={(e) => set('groupError', e.target.value as GroupError)}>
                         <option value="sem">Mean ± SEM</option>
                         <option value="sd">Mean ± SD</option>
                         <option value="ci95">Mean ± 95% CI</option>
                         <option value="none">Mean only</option>
                       </select>
-                    </label>
-                  </div>
-                </>)}
-              </div>
-              <button className="plot-btn" onClick={() => setGraphVisible(true)}>
-                {t('plotGraph')} ▶
-              </button>
-              <div className={`engine-pill ${engineStatus ? 'warming' : 'ready'}`}>
-                {engineStatus ? (
-                  <><span className="spinner" /> {engineStatus}</>
-                ) : (
-                  <>{t('engineReady')}</>
+                    </div>
+                    {project.plotKind === 'box' && (
+                      <div className="sb-field">
+                        <label>Whiskers</label>
+                        <select value={project.whiskers} onChange={(e) => set('whiskers', e.target.value as 'minmax' | 'tukey')}>
+                          <option value="minmax">Min to max</option>
+                          <option value="tukey">Tukey (1.5×IQR)</option>
+                        </select>
+                      </div>
+                    )}
+                    <div className="chk-grid">
+                      <label className="chk-box">
+                        <input type="checkbox" checked={project.showPoints} onChange={(e) => set('showPoints', e.target.checked)} />
+                        <span>Points</span>
+                      </label>
+                      <label className="chk-box">
+                        <input type="checkbox" checked={project.showNs} onChange={(e) => set('showNs', e.target.checked)} />
+                        <span>Show ns</span>
+                      </label>
+                    </div>
+                  </>
                 )}
               </div>
-            </div>
-          ) : (<>
-            <h2 className="graph-head">
-              <span>Graph {busy && <small className="busy">updating…</small>}</span>
-              <button className="setup-btn" onClick={() => setGraphVisible(false)}>{t('graphSetup')}</button>
-            </h2>
-            <div className="labels">
-              <input placeholder="Title" value={project.title} onChange={(e) => set('title', e.target.value)} />
-              <input placeholder="X axis" value={project.xLabel} onChange={(e) => set('xLabel', e.target.value)} />
-              <input placeholder="Y axis" value={project.yLabel} onChange={(e) => set('yLabel', e.target.value)} />
-            </div>
-            <StylePanel
-              style={project.style}
-              seriesNames={project.groups.map((g, i) => g.trim() || defaultGroupName(i))}
-              onChange={(st) => set('style', st)}
-              xy={isXY}
-            >
-              {!isXY && (
+
+              <div className="sb-section">
+                <div className={`run-folder ${examplesOpen ? 'open' : ''}`}>
+                  <button type="button" className="run-folder-head" onClick={() => setExamplesOpen((o) => !o)}>
+                    <span>{examplesOpen ? '▾' : '▸'} {t('examplesSec')}</span>
+                    <span className="badge">{sampleItems.length}</span>
+                  </button>
+                  {examplesOpen && (
+                    <div className="run-folder-body">
+                      {sampleItems.map((it) => (
+                        <div key={it.id} className="sample-item" onClick={() => loadSample(it.load())}>
+                          <div className="sample-item-top"><strong>{it.title}</strong></div>
+                          <div className="sample-badges">
+                            <span className="badge">{it.badge1}</span>
+                            <span className="badge badge-teal">{it.badge2}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="privacy-box">
+                <span>🔒</span>
+                <span>{t('privacyNotice')}</span>
+              </div>
+            </aside>
+          )}
+
+          <main className="main-content">
+            {isXY && (project.model === 'custom' || (project.compare === 'models' && project.compareModel === 'custom')) && (
+              <div className="custom-eq card">
                 <label>
-                  X labels
-                  <select value={project.xRotation} onChange={(e) => set('xRotation', +e.target.value)}>
-                    <option value={0}>Horizontal</option>
-                    <option value={45}>45°</option>
-                    <option value={90}>Vertical</option>
-                  </select>
+                  Equation
+                  <input className="eq" value={project.customEq} spellCheck={false}
+                    onChange={(e) => set('customEq', e.target.value)} placeholder="Y = Span*exp(-K*X) + Plateau" />
                 </label>
-              )}
-            </StylePanel>
-            <Suspense fallback={<div className="empty">Loading graph…</div>}>
-              {isXY ? (
-                <GraphView result={result} band={project.band} title={project.title} xLabel={project.xLabel}
-                  yLabel={project.yLabel} style={graphStyle} />
-              ) : (
-                <BarGraph result={gresult} title={project.title} xLabel={project.xLabel} yLabel={project.yLabel}
-                  style={graphStyle} showPoints={project.showPoints} xRotation={project.xRotation} />
-              )}
-            </Suspense>
-            <h2>Results</h2>
-            {isXY ? <ResultsTable result={result} /> : <GroupResults result={gresult} />}
-          </>)}
+                {equationParams(project.customEq).map((k) => (
+                  <label key={k} className="init">
+                    {k}
+                    <input value={project.customInit[k] ?? ''} placeholder="1"
+                      onChange={(e) => set('customInit', { ...project.customInit, [k]: e.target.value })} />
+                  </label>
+                ))}
+                <span className="hint">
+                  Use X and parameter names · + − * / ^ · exp ln log10 sqrt abs sin cos erf …
+                </span>
+              </div>
+            )}
+
+            <div className="panes">
+              <div className="card pane-card">
+                <div className="card-head">
+                  <div className="card-title">
+                    {t('dataTable')}
+                    <span className="badge">{TABLE_LABELS[project.tableType]}</span>
+                    <span className="badge badge-teal">
+                      {project.tableType === 'column' && project.format === 'replicates' ? 'Raw values' : FORMAT_LABELS[project.format]}
+                    </span>
+                  </div>
+                </div>
+                <div className="card-body">
+                  <DataGrid
+                    project={project}
+                    onChange={setProject}
+                    onPasteBlock={(text) => {
+                      setPendingImport({
+                        workbook: readClipboardTextToWorkbook(text),
+                        mode: 'editor',
+                      })
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="card pane-card">
+                <div className="card-head">
+                  <div className="card-title">
+                    {lang === 'kr' ? '그래프 · 분석 결과' : 'Graph & Results'}
+                    {busy && <span className="badge badge-amber">updating…</span>}
+                  </div>
+                  <div className="card-head-actions">
+                    {graphVisible && (
+                      <>
+                        <button type="button" className="btn btn-sm" onClick={copyGraph} title={t('copyTransparentTip')}>
+                          {copiedFlash ? t('copied') : t('copyGraph')}
+                        </button>
+                        <button type="button" className="btn btn-sm btn-primary" onClick={() => exportGraph('png')}>PNG</button>
+                        <button type="button" className="btn btn-sm btn-toggle-on" onClick={addCurrentToLayout}>
+                          {addedFlash ? t('addedToLayout') : t('addToLayout')}
+                        </button>
+                        <button type="button" className="btn btn-sm" onClick={() => setGraphVisible(false)}>
+                          {t('graphSetup')}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="card-body">
+                  {!graphVisible ? (
+                    <div className="graph-launch">
+                      <h2>{t('createGraph')}</h2>
+                      <p className="launch-sub">{t('createGraphSub')}</p>
+                      <div className="launch-form">
+                        {isXY ? (<>
+                          <label>
+                            Regression model
+                            <select value={project.model} onChange={(e) => set('model', e.target.value)}>
+                              <option value="none">No fit (data only)</option>
+                              {modelGroups.length > 0 ? modelGroups.map(([cat, list]) => (
+                                <optgroup key={cat} label={cat}>
+                                  {list.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                                </optgroup>
+                              )) : (
+                                <option value={project.model}>{project.model} (loading full list…)</option>
+                              )}
+                              <option value="custom">User-defined equation…</option>
+                            </select>
+                          </label>
+                          <div className="launch-row">
+                            <label>
+                              X transform
+                              <select value={project.xTransform} onChange={(e) => set('xTransform', e.target.value as XTransform)}>
+                                <option value="none">X as is</option>
+                                <option value="log10">X → log10(X)</option>
+                              </select>
+                            </label>
+                            <label>
+                              Error bars
+                              <select value={project.error} onChange={(e) => set('error', e.target.value as ErrorKind)}>
+                                <option value="sem">Mean ± SEM</option>
+                                <option value="sd">Mean ± SD</option>
+                                <option value="none">Mean only</option>
+                              </select>
+                            </label>
+                            <label>
+                              Band
+                              <select value={project.band} onChange={(e) => set('band', e.target.value as Band)}>
+                                <option value="none">No band</option>
+                                <option value="confidence">95% CI band</option>
+                                <option value="prediction">95% prediction</option>
+                              </select>
+                            </label>
+                          </div>
+                        </>) : (<>
+                          <label>
+                            Graph type
+                            <div className="plot-pills">
+                              {([
+                                ['bar', 'Bar graph'],
+                                ['dot', 'Scatter dot'],
+                                ['box', 'Box & whiskers'],
+                                ['violin', 'Violin plot'],
+                              ] as [PlotKind, string][]).map(([id, lbl]) => (
+                                <button key={id} type="button" className={project.plotKind === id ? 'active' : ''}
+                                  onClick={() => set('plotKind', id)}>{lbl}</button>
+                              ))}
+                            </div>
+                          </label>
+                          <div className="launch-row">
+                            <label>
+                              Statistical test
+                              <select value={project.test} onChange={(e) => {
+                                const test = e.target.value
+                                setProject((p) => ({
+                                  ...p, test,
+                                  posthoc: test === 'kruskal' ? (p.posthoc === 'none' ? 'none' : 'dunn')
+                                    : p.posthoc === 'dunn' ? 'tukey' : p.posthoc,
+                                }))
+                              }}>
+                                {(project.tableType === 'column' ? COLUMN_TESTS : GROUPED_TESTS).map(([id, label]) => (
+                                  <option key={id} value={id}>{label}</option>
+                                ))}
+                              </select>
+                            </label>
+                            <label>
+                              Error bars
+                              <select value={project.groupError} onChange={(e) => set('groupError', e.target.value as GroupError)}>
+                                <option value="sem">Mean ± SEM</option>
+                                <option value="sd">Mean ± SD</option>
+                                <option value="ci95">Mean ± 95% CI</option>
+                                <option value="none">Mean only</option>
+                              </select>
+                            </label>
+                          </div>
+                        </>)}
+                      </div>
+                      <button className="plot-btn" onClick={() => setGraphVisible(true)}>
+                        {t('plotGraph')} ▶
+                      </button>
+                      <div className={`engine-pill ${engineStatus ? 'warming' : 'ready'}`}>
+                        {engineStatus ? (
+                          <><span className="spinner" /> {engineStatus}</>
+                        ) : (
+                          <>{t('engineReady')}</>
+                        )}
+                      </div>
+                    </div>
+                  ) : (<>
+                    <div className="labels">
+                      <input placeholder="Title" value={project.title} onChange={(e) => set('title', e.target.value)} />
+                      <input placeholder="X axis" value={project.xLabel} onChange={(e) => set('xLabel', e.target.value)} />
+                      <input placeholder="Y axis" value={project.yLabel} onChange={(e) => set('yLabel', e.target.value)} />
+                    </div>
+                    <StylePanel
+                      style={project.style}
+                      seriesNames={project.groups.map((g, i) => g.trim() || defaultGroupName(i))}
+                      onChange={(st) => set('style', st)}
+                      xy={isXY}
+                    >
+                      {!isXY && (
+                        <label>
+                          X labels
+                          <select value={project.xRotation} onChange={(e) => set('xRotation', +e.target.value)}>
+                            <option value={0}>Horizontal</option>
+                            <option value={45}>45°</option>
+                            <option value={90}>Vertical</option>
+                          </select>
+                        </label>
+                      )}
+                    </StylePanel>
+                    <Suspense fallback={<div className="empty">Loading graph…</div>}>
+                      {isXY ? (
+                        <GraphView result={result} band={project.band} title={project.title} xLabel={project.xLabel}
+                          yLabel={project.yLabel} style={graphStyle} />
+                      ) : (
+                        <BarGraph result={gresult} title={project.title} xLabel={project.xLabel} yLabel={project.yLabel}
+                          style={graphStyle} showPoints={project.showPoints} xRotation={project.xRotation} />
+                      )}
+                    </Suspense>
+                    <h3 className="results-heading">{t('results')}</h3>
+                    {isXY ? <ResultsTable result={result} /> : <GroupResults result={gresult} />}
+                  </>)}
+                </div>
+              </div>
+            </div>
+          </main>
         </div>
-      </main>
       )}
 
       {pendingImport && (
