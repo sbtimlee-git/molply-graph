@@ -343,6 +343,22 @@ export function SynergyView({
     return { fullW, fullH, paperW, paperH }
   }
 
+  const getLive3dCamera = useCallback((el: HTMLDivElement) => {
+    const gd = el as unknown as {
+      _fullLayout?: { scene?: { _scene?: { getCamera?: () => Record<string, unknown> } } }
+    }
+    return gd._fullLayout?.scene?._scene?.getCamera?.() ?? camera3dRef.current ?? { eye: BASE_3D_EYE }
+  }, [])
+
+  const applyColorbarPatch = useCallback((el: HTMLDivElement, patch: Record<string, unknown>) => {
+    if (plotMode === 'surface3d') {
+      const liveCam = getLive3dCamera(el)
+      camera3dRef.current = liveCam
+      return Plotly.update(el, patch, { 'scene.camera': liveCam } as Record<string, unknown>, [0])
+    }
+    return Plotly.restyle(el, patch, [0])
+  }, [plotMode, getLive3dCamera])
+
   const startDragElement = (kind: 'title' | 'colorbar', e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault()
     e.stopPropagation()
@@ -365,7 +381,7 @@ export function SynergyView({
       if (kind === 'title') {
         void Plotly.relayout(el, { 'title.x': nx, 'title.y': ny } as Record<string, unknown>).then(measureHandles)
       } else {
-        void Plotly.restyle(el, { 'colorbar.x': nx, 'colorbar.y': ny } as Record<string, unknown>, [0]).then(measureHandles)
+        void applyColorbarPatch(el, { 'colorbar.x': nx, 'colorbar.y': ny }).then(measureHandles)
       }
     }
 
@@ -423,7 +439,7 @@ export function SynergyView({
     let rafId = 0
 
     const applyLen = (len: number) => {
-      void Plotly.restyle(el, { 'colorbar.len': len } as Record<string, unknown>, [0]).then(measureHandles)
+      void applyColorbarPatch(el, { 'colorbar.len': len }).then(measureHandles)
     }
 
     const onMove = (ev: PointerEvent) => {
@@ -456,7 +472,7 @@ export function SynergyView({
     window.addEventListener('pointerup', onUp)
   }
 
-  // Live inspector edit actions (direct Plotly relayout/restyle — zero 3D WebGL scene rebuild!)
+  // Live inspector edit actions (direct Plotly relayout/update — preserves live 3D zoom & zero WebGL rebuild!)
   const updateTitleFontSize = (nextSize: number) => {
     const fs = Math.round(clamp(nextSize, 9, 32))
     setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), titleFontSize: fs } }))
@@ -479,7 +495,7 @@ export function SynergyView({
     const len = Number(clamp(nextLen, 0.15, 0.96).toFixed(2))
     setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), cbLen: len } }))
     if (plotRef.current) {
-      void Plotly.restyle(plotRef.current, { 'colorbar.len': len } as Record<string, unknown>, [0]).then(() => requestAnimationFrame(measureHandles))
+      void applyColorbarPatch(plotRef.current, { 'colorbar.len': len }).then(() => requestAnimationFrame(measureHandles))
     }
   }
 
@@ -487,7 +503,7 @@ export function SynergyView({
     const th = Math.round(clamp(nextThick, 8, 30))
     setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), cbThickness: th } }))
     if (plotRef.current) {
-      void Plotly.restyle(plotRef.current, { 'colorbar.thickness': th } as Record<string, unknown>, [0]).then(() => requestAnimationFrame(measureHandles))
+      void applyColorbarPatch(plotRef.current, { 'colorbar.thickness': th }).then(() => requestAnimationFrame(measureHandles))
     }
   }
 
@@ -495,10 +511,10 @@ export function SynergyView({
     const fs = Math.round(clamp(nextSize, 8, 22))
     setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), cbFontSize: fs } }))
     if (plotRef.current) {
-      void Plotly.restyle(plotRef.current, {
+      void applyColorbarPatch(plotRef.current, {
         'colorbar.tickfont.size': fs,
         'colorbar.title.font.size': fs + 1,
-      } as Record<string, unknown>, [0]).then(() => requestAnimationFrame(measureHandles))
+      }).then(() => requestAnimationFrame(measureHandles))
     }
   }
 
@@ -547,13 +563,13 @@ export function SynergyView({
           x: Number(clamp(cur.cbPos.x + dx, -0.05, 1.15).toFixed(4)),
           y: Number(clamp(cur.cbPos.y + dy, 0.08, 0.95).toFixed(4)),
         }
-        void Plotly.restyle(el, { 'colorbar.x': nextPos.x, 'colorbar.y': nextPos.y } as Record<string, unknown>, [0]).then(measureHandles)
+        void applyColorbarPatch(el, { 'colorbar.x': nextPos.x, 'colorbar.y': nextPos.y }).then(measureHandles)
         setCustomLayouts((prev) => ({ ...prev, [plotMode]: { ...(prev[plotMode] ?? {}), cbPos: nextPos } }))
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedEl, hasData, plotMode, getCurrentElementCoords, measureHandles])
+  }, [selectedEl, hasData, plotMode, getCurrentElementCoords, applyColorbarPatch, measureHandles])
 
   const resetCurrentElementPositions = () => {
     setCustomLayouts((prev) => {
@@ -973,13 +989,6 @@ export function SynergyView({
     } catch (e) {
       onError((e as Error).message)
     }
-  }
-
-  const getLive3dCamera = (el: HTMLDivElement) => {
-    const gd = el as unknown as {
-      _fullLayout?: { scene?: { _scene?: { getCamera?: () => Record<string, unknown> } } }
-    }
-    return gd._fullLayout?.scene?._scene?.getCamera?.() ?? camera3dRef.current ?? { eye: BASE_3D_EYE }
   }
 
   const getSvgOverride = (): SynergySvgLayoutOverride | undefined => {
@@ -1774,7 +1783,7 @@ export function SynergyView({
                         ) : (
                           <>
                             <span className="el-inspector-badge">
-                              {plotMode === 'viab2d' ? (lang === 'kr' ? '% 막대' : '% Bar') : (lang === 'kr' ? 'Synergy 막대' : 'Colorbar')}
+                              {plotMode === 'viab2d' ? (lang === 'kr' ? '% 막대' : '% Bar') : (lang === 'kr' ? '막대' : 'Bar')}
                             </span>
                             <label>
                               {lang === 'kr' ? '길이' : 'Length'}

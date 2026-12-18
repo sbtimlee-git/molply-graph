@@ -141,8 +141,8 @@ const MESSAGES = {
     en: '100% Local in Browser — Your data never leaves your computer.',
   },
   dragElementsHint: {
-    kr: '제목·Synergy 막대를 클릭하면 길이·두께·글씨 크기를 조절할 수 있고 드래그·방향키로 이동할 수 있습니다 (휠은 3D 그래프만 확대/축소)',
-    en: 'Click title or colorbar to adjust length, thickness & font size, or drag/arrow-keys to move (scroll zooms only the 3D plot)',
+    kr: '제목·막대 클릭 → 길이·두께·글씨 편집 / 드래그·방향키 이동 (휠: 3D 그래프만 확대·축소)',
+    en: 'Click title/bar to edit length, width & font · Drag/arrows to move (wheel zooms 3D only)',
   },
   resetElementPos: { kr: '편집 초기화', en: 'Reset style' },
   peakPosSynergy: { kr: '양의 시너지 최대', en: 'Peak +Synergy' },
