@@ -8,8 +8,23 @@ import {
   sampleSynergyState, sampleSynergyTriplicateState, upsampleBicubic,
   type BlankMode, type SynergyInputMode, type SynergyMethod, type SynergyPlate, type SynergyState,
 } from '../engine/synergy'
+import {
+  detectGroupOutliers, detectSpatialPlateOutliers,
+  type OutlierSensitivity, type OutlierSuspect,
+} from '../engine/outliers'
 import { handleGridKeyNav } from '../utils/gridNav'
 import { useI18n } from '../i18n'
+
+const BASE_3D_EYE = { x: 1.55, y: 1.55, z: 1.05 }
+const BASE_3D_DIST = Math.hypot(BASE_3D_EYE.x, BASE_3D_EYE.y, BASE_3D_EYE.z)
+
+function compute3dChrome(scaleZ: number, camZoom: number) {
+  const zClamped = Math.max(0.35, Math.min(2.2, camZoom))
+  const cbLen = Math.max(0.20, Math.min(0.78, 0.42 * (scaleZ / 0.7) * Math.pow(zClamped, 0.75)))
+  const cbX = Math.max(0.68, Math.min(0.90, 0.58 + 0.25 * Math.min(zClamped, 1.25)))
+  const titleY = Math.max(0.76, Math.min(0.97, 0.62 + 0.31 * Math.min(zClamped, 1.15)))
+  return { cbLen, cbX, titleY }
+}
 
 interface Props {
   state: SynergyState
@@ -36,6 +51,8 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
   const [nCols, setNCols] = useState(state.colDoses.length)
   const [aggMode, setAggMode] = useState<'single' | 'average'>(() => (state.plates.length > 1 ? 'average' : 'single'))
   const [copiedFlash, setCopiedFlash] = useState(false)
+  const [scanOutliers, setScanOutliers] = useState(false)
+  const [sensitivity, setSensitivity] = useState<OutlierSensitivity>('standard')
 
   // 3D Surface controls (smooth bicubic + independent X/Y/Z axis scaling)
   const [smooth3d, setSmooth3d] = useState(true)
@@ -44,6 +61,8 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
   const [scaleZ, setScaleZ] = useState(0.7)
   const [zMinStr, setZMinStr] = useState('')
   const [zMaxStr, setZMaxStr] = useState('')
+  const camera3dRef = useRef<Record<string, unknown> | null>(null)
+  const camZoomRef = useRef<number>(1)
 
   // Slice Dose-Response comparison controls (auto-detects max IC50 shift; user can override anytime)
   const [sliceAxis, setSliceAxis] = useState<'col' | 'row'>('col')
@@ -83,6 +102,49 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
   )
   const result = useMemo(() => computeSynergy(effectiveState), [effectiveState])
   const multiRep = aggMode === 'average' && result.nReplicates > 1
+
+  const synSuspects = useMemo<OutlierSuspect[]>(() => {
+    if (!scanOutliers || !hasData) return []
+    const allRes = aggMode === 'single' ? computeSynergy(state) : result
+    const R = state.rowDoses.length
+    const C = state.colDoses.length
+    if (state.plates.length >= 3 && allRes.perPlate.length >= 3) {
+      const out: OutlierSuspect[] = []
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          const items: { idx: number; val: number }[] = []
+          allRes.perPlate.forEach((pl, pIdx) => {
+            const v = pl.viabilityPct[r]?.[c]
+            if (v !== null && v !== undefined && Number.isFinite(v)) items.push({ idx: pIdx, val: v })
+          })
+          for (const hit of detectGroupOutliers(items, sensitivity)) {
+            out.push({
+              key: `${hit.idx}:${r}:${c}`,
+              plateIdx: hit.idx,
+              row: r,
+              col: c,
+              value: hit.val,
+              othersMean: hit.othersMean,
+              reason: hit.reason,
+              score: hit.score,
+            })
+          }
+        }
+      }
+      return out
+    }
+    const mat = allRes.perPlate[activeIdx]?.viabilityPct
+    return mat ? detectSpatialPlateOutliers(mat, activeIdx, sensitivity) : []
+  }, [scanOutliers, hasData, aggMode, state, result, sensitivity, activeIdx])
+
+  const activeSuspectMap = useMemo(
+    () => new Map(synSuspects.filter((s) => s.plateIdx === activeIdx).map((s) => [`${s.row}:${s.col}`, s])),
+    [synSuspects, activeIdx],
+  )
+  const totalExcludedSyn = useMemo(
+    () => state.plates.reduce((acc, pl) => acc + (pl.excluded?.length ?? 0), 0),
+    [state.plates],
+  )
 
   const bestSlice = useMemo(
     () => (hasData && plotMode === 'slice' ? findBestSlice(effectiveState, result, sliceNorm) : null),
@@ -244,6 +306,9 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         }),
       )
 
+      const { cbLen, cbX, titleY } = compute3dChrome(scaleZ, camZoomRef.current)
+      const activeCam = (camera3dRef.current ?? { eye: BASE_3D_EYE }) as Record<string, unknown>
+
       Plotly.react(el, [{
         type: 'surface',
         x: surf.x,
@@ -258,21 +323,70 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         contours: {
           z: { show: true, usecolormap: true, highlightcolor: '#475569', project: { z: true } },
         },
-        colorbar: { title: { text: 'Synergy (%)' }, thickness: 14 },
+        colorbar: {
+          title: { text: 'Synergy (%)', side: 'right', font: { size: 12, color: '#0f172a' } },
+          thickness: 14,
+          len: cbLen,
+          lenmode: 'fraction',
+          y: 0.5,
+          yanchor: 'middle',
+          x: cbX,
+          xanchor: 'left',
+          xpad: 4,
+          tickfont: { size: 11, color: '#0f172a' },
+        },
       } as unknown as Plotly.Data], {
-        title: { text: state.title || `${state.drugRow} × ${state.drugCol} (${state.method.toUpperCase()})`, font: { size: 15 } },
+        title: {
+          text: state.title || `${state.drugRow} × ${state.drugCol} (${state.method.toUpperCase()})`,
+          font: { size: 15, color: '#0f172a' },
+          x: 0.44,
+          xanchor: 'center',
+          y: titleY,
+          yanchor: 'top',
+        },
+        uirevision: 'synergy-3d-cam',
         hoverlabel: { align: 'left' },
         scene: {
+          domain: { x: [0, 0.88], y: [0.02, 0.94] },
           aspectmode: 'manual',
           aspectratio: { x: scaleX, y: scaleY, z: scaleZ },
           xaxis: { title: { text: `${state.drugCol} (${state.colUnit})` }, tickmode: 'array', tickvals: xIdx, ticktext: xLabels },
           yaxis: { title: { text: `${state.drugRow} (${state.rowUnit})` }, tickmode: 'array', tickvals: yIdx, ticktext: yLabels },
           zaxis: { title: { text: 'Synergy (%)' }, ...(zRange ? { range: zRange } : {}) },
-          camera: { eye: { x: 1.55, y: 1.55, z: 1.05 } },
+          camera: activeCam,
         },
-        margin: { l: 10, r: 10, t: 46, b: 10 },
+        margin: { l: 4, r: 10, t: 28, b: 4 },
         paper_bgcolor: '#ffffff',
       }, { responsive: true, displaylogo: false })
+
+      // Live-track 3D camera zoom/rotation so colorbar height/position and title follow the 3D surface
+      const gd = el as unknown as {
+        on?: (ev: string, fn: (d: Record<string, unknown>) => void) => void
+        removeAllListeners?: (ev: string) => void
+        _fullLayout?: { scene?: { _scene?: { getCamera?: () => Record<string, unknown> } } }
+      }
+      gd.removeAllListeners?.('plotly_relayout')
+      let adjusting = false
+      gd.on?.('plotly_relayout', (evData) => {
+        if (adjusting) return
+        const cam = (evData['scene.camera'] as Record<string, unknown> | undefined)
+          ?? gd._fullLayout?.scene?._scene?.getCamera?.()
+        if (!cam) return
+        camera3dRef.current = cam
+        const eye = cam.eye as { x?: number; y?: number; z?: number } | undefined
+        if (!eye || eye.x === undefined || eye.y === undefined || eye.z === undefined) return
+        const dist = Math.hypot(eye.x, eye.y, eye.z)
+        if (!(dist > 1e-6)) return
+        const nextZoom = Math.max(0.35, Math.min(2.2, BASE_3D_DIST / dist))
+        if (Math.abs(nextZoom - camZoomRef.current) < 0.03) return
+        camZoomRef.current = nextZoom
+        const nextChrome = compute3dChrome(scaleZ, nextZoom)
+        adjusting = true
+        Promise.all([
+          Plotly.restyle(el, { 'colorbar.len': nextChrome.cbLen, 'colorbar.x': nextChrome.cbX } as Record<string, unknown>, [0]),
+          Plotly.relayout(el, { 'title.y': nextChrome.titleY } as Record<string, unknown>),
+        ]).finally(() => { adjusting = false })
+      })
       return
     }
 
@@ -439,6 +553,13 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
     }
   }
 
+  const getLive3dCamera = (el: HTMLDivElement) => {
+    const gd = el as unknown as {
+      _fullLayout?: { scene?: { _scene?: { getCamera?: () => Record<string, unknown> } } }
+    }
+    return gd._fullLayout?.scene?._scene?.getCamera?.() ?? camera3dRef.current ?? { eye: BASE_3D_EYE }
+  }
+
   const exportPlot = async (format: ExportFormat) => {
     try {
       if (plotMode === 'slice' && sliceData) {
@@ -449,8 +570,14 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         return
       }
       if (plotMode === 'surface3d' && plotRef.current) {
+        const el = plotRef.current
+        const liveCam = getLive3dCamera(el)
+        camera3dRef.current = liveCam
+        const w = Math.max(320, Math.round(el.clientWidth || 720))
+        const h = Math.max(260, Math.round(el.clientHeight || 500))
         const imgFmt = format === 'svg' ? 'svg' : 'png'
-        const dataUrl = await Plotly.toImage(plotRef.current, { format: imgFmt, width: 1200, height: 900, scale: 2 })
+        await Plotly.relayout(el, { 'scene.camera': liveCam } as Record<string, unknown>)
+        const dataUrl = await Plotly.toImage(el, { format: imgFmt, width: w, height: h, scale: 2 })
         const blob = await (await fetch(dataUrl)).blob()
         const base = (state.title || `${state.drugRow}_${state.drugCol}_3d`).replace(/[^a-z0-9_-]+/gi, '_')
         onDownload(blob, `${base}.${imgFmt}`)
@@ -486,6 +613,10 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         await copySvgToClipboard(svg, width, height, 300)
       } else if (plotRef.current) {
         const el = plotRef.current
+        const liveCam = plotMode === 'surface3d' ? getLive3dCamera(el) : undefined
+        if (liveCam) camera3dRef.current = liveCam
+        const w = Math.max(320, Math.round(el.clientWidth || 720))
+        const h = Math.max(260, Math.round(el.clientHeight || 500))
         const relayoutTransparent: Record<string, unknown> = {
           paper_bgcolor: 'rgba(0,0,0,0)',
           plot_bgcolor: 'rgba(0,0,0,0)',
@@ -497,10 +628,14 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
         if (plotMode === 'surface3d') {
           relayoutTransparent['scene.bgcolor'] = 'rgba(0,0,0,0)'
           relayoutRestore['scene.bgcolor'] = '#ffffff'
+          if (liveCam) {
+            relayoutTransparent['scene.camera'] = liveCam
+            relayoutRestore['scene.camera'] = liveCam
+          }
         }
         await Plotly.relayout(el, relayoutTransparent)
         try {
-          const dataUrl = await Plotly.toImage(el, { format: 'png', width: 1200, height: 900, scale: 2 })
+          const dataUrl = await Plotly.toImage(el, { format: 'png', width: w, height: h, scale: 2 })
           const blob = await (await fetch(dataUrl)).blob()
           await copyPngBlobToClipboard(blob)
         } finally {
@@ -656,7 +791,100 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
               </span>
             ))}
             <button type="button" className="rep-add" onClick={addReplicate}>{t('addRep')}</button>
+            <button
+              type="button"
+              className={`outlier-btn ${scanOutliers ? 'active' : ''}`}
+              style={{ marginLeft: 'auto' }}
+              onClick={() => setScanOutliers((v) => !v)}
+              title={lang === 'kr' ? '반복 플레이트 간 또는 인접 웰 대비 튀는 값 의심 셀 찾기' : 'Find suspected outliers across replicates or neighboring wells'}
+            >
+              {lang === 'kr' ? '⚠ 튀는 값 찾기' : '⚠ Find outliers'}
+              {scanOutliers && synSuspects.length > 0 ? ` (${synSuspects.length})` : ''}
+            </button>
           </div>
+
+          {scanOutliers && (
+            <div className="outlier-bar">
+              <div className="outlier-bar-top">
+                <strong>
+                  {synSuspects.length > 0
+                    ? (lang === 'kr' ? `⚠ 튀는 값 의심 ${synSuspects.length}개 발견` : `⚠ ${synSuspects.length} suspected outlier${synSuspects.length > 1 ? 's' : ''} found`)
+                    : (lang === 'kr' ? '✓ 튀는 값으로 의심되는 셀이 없습니다.' : '✓ No suspected outliers detected.')}
+                </strong>
+                <div className="outlier-bar-actions">
+                  <label className="editor-blank-sel">
+                    {lang === 'kr' ? '민감도' : 'Sensitivity'}
+                    <select value={sensitivity} onChange={(e) => setSensitivity(e.target.value as OutlierSensitivity)}>
+                      <option value="sensitive">{lang === 'kr' ? '민감' : 'Sensitive'}</option>
+                      <option value="standard">{lang === 'kr' ? '보통' : 'Standard'}</option>
+                      <option value="strict">{lang === 'kr' ? '엄격' : 'Strict'}</option>
+                    </select>
+                  </label>
+                  {synSuspects.length > 0 && (
+                    <button
+                      type="button"
+                      className="outlier-exclude-all"
+                      onClick={() => {
+                        const plates = state.plates.map((pl, pIdx) => {
+                          const ex = new Set(pl.excluded ?? [])
+                          synSuspects.forEach((s) => {
+                            if (s.plateIdx === pIdx) ex.add(`${s.row}:${s.col}`)
+                          })
+                          return { ...pl, excluded: [...ex] }
+                        })
+                        onChange({ ...state, plates })
+                      }}
+                    >
+                      {lang === 'kr' ? '모두 제외' : 'Exclude all'}
+                    </button>
+                  )}
+                  {totalExcludedSyn > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const plates = state.plates.map((pl) => ({ ...pl, excluded: [] }))
+                        onChange({ ...state, plates })
+                      }}
+                    >
+                      {lang === 'kr' ? `제외 초기화 (${totalExcludedSyn})` : `Restore (${totalExcludedSyn})`}
+                    </button>
+                  )}
+                  <button type="button" onClick={() => setScanOutliers(false)}>
+                    {lang === 'kr' ? '닫기' : 'Close'}
+                  </button>
+                </div>
+              </div>
+              {synSuspects.length > 0 && (
+                <div className="outlier-chips">
+                  {synSuspects.map((s) => {
+                    const pIdx = s.plateIdx ?? activeIdx
+                    const pName = state.plates[pIdx]?.name ?? `Rep ${pIdx + 1}`
+                    const rLbl = state.rowDoses[s.row] || `R${s.row + 1}`
+                    const cLbl = state.colDoses[s.col] || `C${s.col + 1}`
+                    return (
+                      <button
+                        key={s.key}
+                        type="button"
+                        className="outlier-chip"
+                        onClick={() => {
+                          const plates = state.plates.map((pl, idx) => {
+                            if (idx !== pIdx) return pl
+                            const ex = new Set(pl.excluded ?? [])
+                            ex.add(`${s.row}:${s.col}`)
+                            return { ...pl, excluded: [...ex] }
+                          })
+                          onChange({ ...state, plates, activePlate: pIdx })
+                        }}
+                        title={lang === 'kr' ? `클릭하여 즉시 제외 (나머지 평균 ${s.othersMean.toFixed(1)}%, ${s.reason})` : `Click to exclude (others mean ${s.othersMean.toFixed(1)}%, ${s.reason})`}
+                      >
+                        {pName} · ({rLbl}, {cLbl}): {s.value.toFixed(1)}% <small>({s.reason}) ✕</small>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="step-tabs">
             {([
@@ -713,8 +941,16 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                       </td>
                       {row.map((val, c) => {
                         const isEx = (activePlate.excluded ?? []).includes(`${r}:${c}`)
+                        const suspect = !isEx ? activeSuspectMap.get(`${r}:${c}`) : undefined
+                        const tip = isEx
+                          ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include')
+                          : suspect
+                            ? (lang === 'kr'
+                                ? `⚠ 튀는 값 의심 (${suspect.reason}, 나머지 평균 ${suspect.othersMean.toFixed(1)}%) — 우클릭으로 제외`
+                                : `⚠ Suspected outlier (${suspect.reason}, others mean ${suspect.othersMean.toFixed(1)}%) — right-click to exclude`)
+                            : (lang === 'kr' ? '우클릭으로 튀는 값 제외 (빈칸과 동일하게 평균에서 제외)' : 'Right-click to exclude outlier from average')
                         return (
-                          <td key={c} className={isEx ? 'excluded' : undefined}>
+                          <td key={c} className={`${isEx ? 'excluded' : ''} ${suspect ? 'outlier-suspect' : ''}`.trim() || undefined}>
                             <input
                               data-nav={`${r}:${c}`}
                               value={val}
@@ -725,7 +961,7 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                                 e.preventDefault()
                                 toggleExcludeCell(r, c)
                               }}
-                              title={isEx ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include') : (lang === 'kr' ? '우클릭으로 튀는 값 제외 (빈칸과 동일하게 평균에서 제외)' : 'Right-click to exclude outlier from average')}
+                              title={tip}
                             />
                           </td>
                         )
@@ -846,7 +1082,19 @@ export function SynergyView({ state, onChange, onDownload, onError, onImportFile
                 –
                 <input value={zMaxStr} placeholder="auto" onChange={(e) => setZMaxStr(e.target.value)} style={{ width: 46 }} />
               </label>
-              <button type="button" onClick={() => { setScaleX(1.2); setScaleY(1.2); setScaleZ(0.7); setZMinStr(''); setZMaxStr(''); setSmooth3d(true) }}>
+              <button
+                type="button"
+                onClick={() => {
+                  camera3dRef.current = null
+                  camZoomRef.current = 1
+                  setScaleX(1.2); setScaleY(1.2); setScaleZ(0.7); setZMinStr(''); setZMaxStr(''); setSmooth3d(true)
+                  if (plotRef.current) {
+                    const ch = compute3dChrome(0.7, 1)
+                    void Plotly.restyle(plotRef.current, { 'colorbar.len': ch.cbLen, 'colorbar.x': ch.cbX } as Record<string, unknown>, [0])
+                    void Plotly.relayout(plotRef.current, { 'scene.camera': { eye: BASE_3D_EYE }, 'title.y': ch.titleY } as Record<string, unknown>)
+                  }
+                }}
+              >
                 {t('reset')}
               </button>
             </div>

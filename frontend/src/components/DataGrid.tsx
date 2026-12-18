@@ -1,8 +1,9 @@
-import { useMemo, useRef, type ClipboardEvent } from 'react'
+import { useMemo, useRef, useState, type ClipboardEvent } from 'react'
 import {
-  colIndex, computeEditorDerivedRows, defaultGroupName, resolveEditorPctRefRow, subcolCount, subcolLabels,
+  colIndex, computeEditorDerivedRows, defaultGroupName, parseCell, resolveEditorPctRefRow, subcolCount, subcolLabels,
   type EditorBlankMode, type EditorDataMode, type Project,
 } from '../project'
+import { detectGroupOutliers, type OutlierSensitivity, type OutlierSuspect } from '../engine/outliers'
 import { handleGridKeyNav } from '../utils/gridNav'
 import { useI18n } from '../i18n'
 
@@ -19,6 +20,8 @@ interface Props {
 export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
   const { t, lang } = useI18n()
   const tableRef = useRef<HTMLTableElement>(null)
+  const [scanOutliers, setScanOutliers] = useState(false)
+  const [sensitivity, setSensitivity] = useState<OutlierSensitivity>('standard')
   const excluded = new Set(p.excluded)
   const k = subcolCount(p)
   const labels = subcolLabels(p)
@@ -39,6 +42,72 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
     () => (dataMode === 'pct' ? resolveEditorPctRefRow(p) : { autoRow: 0, activeRow: 0 }),
     [p, dataMode],
   )
+
+  const suspects = useMemo<OutlierSuspect[]>(() => {
+    if (!scanOutliers || p.format !== 'replicates') return []
+    const ex = new Set(p.excluded)
+    const out: OutlierSuspect[] = []
+    if (column) {
+      for (let g = 0; g < p.groups.length; g++) {
+        const c = 1 + g * k
+        const items: { idx: number; val: number }[] = []
+        for (let r = 0; r < derivedRows.length; r++) {
+          if (ex.has(`${r}:${c}`)) continue
+          const v = parseCell(derivedRows[r]?.[c] ?? '')
+          if (v !== null) items.push({ idx: r, val: v })
+        }
+        for (const hit of detectGroupOutliers(items, sensitivity)) {
+          out.push({
+            key: `${hit.idx}:${c}`,
+            row: hit.idx,
+            col: c,
+            value: hit.val,
+            othersMean: hit.othersMean,
+            reason: hit.reason,
+            score: hit.score,
+          })
+        }
+      }
+    } else if (k >= 3) {
+      for (let r = 0; r < derivedRows.length; r++) {
+        for (let g = 0; g < p.groups.length; g++) {
+          const items: { idx: number; val: number }[] = []
+          for (let s = 0; s < k; s++) {
+            const c = 1 + g * k + s
+            if (ex.has(`${r}:${c}`)) continue
+            const v = parseCell(derivedRows[r]?.[c] ?? '')
+            if (v !== null) items.push({ idx: c, val: v })
+          }
+          for (const hit of detectGroupOutliers(items, sensitivity)) {
+            out.push({
+              key: `${r}:${hit.idx}`,
+              row: r,
+              col: hit.idx,
+              value: hit.val,
+              othersMean: hit.othersMean,
+              reason: hit.reason,
+              score: hit.score,
+            })
+          }
+        }
+      }
+    }
+    return out
+  }, [scanOutliers, sensitivity, p.format, p.excluded, p.groups.length, column, k, derivedRows])
+
+  const suspectMap = useMemo(() => new Map(suspects.map((s) => [s.key, s])), [suspects])
+
+  const excludeAllSuspects = () => {
+    if (!suspects.length) return
+    const next = new Set(p.excluded)
+    suspects.forEach((s) => next.add(s.key))
+    onChange({ ...p, excluded: [...next] })
+  }
+
+  const restoreAllExcluded = () => {
+    if (!p.excluded.length) return
+    onChange({ ...p, excluded: [] })
+  }
 
   const setCell = (r: number, c: number, v: string) => {
     const rows = p.rows.map((row) => [...row])
@@ -123,25 +192,32 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
   }
 
   const cellInput = (r: number, c: number, isX: boolean) => {
-    const ex = excluded.has(`${r}:${c}`)
+    const key = `${r}:${c}`
+    const ex = excluded.has(key)
+    const suspect = !isX && !ex ? suspectMap.get(key) : undefined
+    const suspectTip = suspect
+      ? (lang === 'kr'
+          ? `⚠ 튀는 값 의심 (${suspect.reason}, 나머지 평균 ${Number(suspect.othersMean.toPrecision(4))}) — 우클릭으로 제외`
+          : `⚠ Suspected outlier (${suspect.reason}, others mean ${Number(suspect.othersMean.toPrecision(4))}) — right-click to exclude`)
+      : undefined
     if (dataMode !== 'raw') {
       return (
         <td
           key={c}
-          className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''} readonly-cell`}
+          className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${suspect ? 'outlier-suspect' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''} readonly-cell`}
           onContextMenu={(e) => {
             if (isX) return
             e.preventDefault()
             toggleExclude(r, c)
           }}
-          title={!isX ? (ex ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include') : (lang === 'kr' ? '우클릭으로 튀는 값 제외' : 'Right-click to exclude outlier')) : undefined}
+          title={!isX ? (ex ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include') : (suspectTip ?? (lang === 'kr' ? '우클릭으로 튀는 값 제외' : 'Right-click to exclude outlier'))) : undefined}
         >
           <span>{derivedRows[r]?.[c] ?? ''}</span>
         </td>
       )
     }
     return (
-      <td key={c} className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''}`}>
+      <td key={c} className={`${isX ? 'xcol' : ''} ${ex ? 'excluded' : ''} ${suspect ? 'outlier-suspect' : ''} ${!isX && (c - 1) % k === 0 ? 'setstart' : ''}`}>
         <input
           data-nav={`${r}:${c}`}
           value={p.rows[r][c] ?? ''}
@@ -153,7 +229,7 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
             e.preventDefault()
             toggleExclude(r, c)
           }}
-          title={ex ? 'Excluded — right-click to include' : undefined}
+          title={ex ? (lang === 'kr' ? '제외됨 — 우클릭으로 다시 포함' : 'Excluded — right-click to include') : suspectTip}
         />
       </td>
     )
@@ -178,7 +254,18 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
             </button>
           ))}
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          {p.format === 'replicates' && (
+            <button
+              type="button"
+              className={`outlier-btn ${scanOutliers ? 'active' : ''}`}
+              onClick={() => setScanOutliers((v) => !v)}
+              title={lang === 'kr' ? '반복 측정값 중 통계적으로 튀는 값 의심 셀 찾기 (Dixon Q / Grubbs / MAD)' : 'Detect statistically suspected outliers (Dixon Q / Grubbs / MAD)'}
+            >
+              {lang === 'kr' ? '⚠ 튀는 값 찾기' : '⚠ Find outliers'}
+              {scanOutliers && suspects.length > 0 ? ` (${suspects.length})` : ''}
+            </button>
+          )}
           {dataMode === 'pct' && (<>
             <label className="editor-blank-sel" title={lang === 'kr' ? '% 정규화(100%) 기준 행 선택' : 'Select baseline row for 100% normalization'}>
               {lang === 'kr' ? '100% 기준' : '100% ref'}
@@ -222,6 +309,66 @@ export function DataGrid({ project: p, onChange, onPasteBlock }: Props) {
           </label>
         </div>
       </div>
+
+      {scanOutliers && (
+        <div className="outlier-bar">
+          <div className="outlier-bar-top">
+            <strong>
+              {!column && k < 3
+                ? (lang === 'kr' ? 'ℹ 반복 수(n)가 3개 이상일 때 튀는 값 감지가 가능합니다.' : 'ℹ Outlier detection requires at least 3 replicates per set.')
+                : suspects.length > 0
+                  ? (lang === 'kr' ? `⚠ 튀는 값 의심 ${suspects.length}개 발견` : `⚠ ${suspects.length} suspected outlier${suspects.length > 1 ? 's' : ''} found`)
+                  : (lang === 'kr' ? '✓ 튀는 값으로 의심되는 셀이 없습니다.' : '✓ No suspected outliers detected.')}
+            </strong>
+            <div className="outlier-bar-actions">
+              <label className="editor-blank-sel">
+                {lang === 'kr' ? '민감도' : 'Sensitivity'}
+                <select value={sensitivity} onChange={(e) => setSensitivity(e.target.value as OutlierSensitivity)}>
+                  <option value="sensitive">{lang === 'kr' ? '민감' : 'Sensitive'}</option>
+                  <option value="standard">{lang === 'kr' ? '보통' : 'Standard'}</option>
+                  <option value="strict">{lang === 'kr' ? '엄격' : 'Strict'}</option>
+                </select>
+              </label>
+              {suspects.length > 0 && (
+                <button type="button" className="outlier-exclude-all" onClick={excludeAllSuspects}>
+                  {lang === 'kr' ? '모두 제외' : 'Exclude all'}
+                </button>
+              )}
+              {p.excluded.length > 0 && (
+                <button type="button" onClick={restoreAllExcluded}>
+                  {lang === 'kr' ? `제외 초기화 (${p.excluded.length})` : `Restore (${p.excluded.length})`}
+                </button>
+              )}
+              <button type="button" onClick={() => setScanOutliers(false)}>
+                {lang === 'kr' ? '닫기' : 'Close'}
+              </button>
+            </div>
+          </div>
+          {suspects.length > 0 && (
+            <div className="outlier-chips">
+              {suspects.map((s) => {
+                const gIdx = Math.floor((s.col - 1) / k)
+                const subIdx = (s.col - 1) % k
+                const gName = p.groups[gIdx]?.trim() || defaultGroupName(gIdx)
+                const label = column
+                  ? `${gName} · Row ${s.row + 1}: ${Number(s.value.toPrecision(4))}`
+                  : `Row ${s.row + 1} · ${gName} ${labels[subIdx] ?? ''}: ${Number(s.value.toPrecision(4))}`
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    className="outlier-chip"
+                    onClick={() => toggleExclude(s.row, s.col)}
+                    title={lang === 'kr' ? `클릭하여 즉시 제외 (나머지 평균 ${Number(s.othersMean.toPrecision(4))}, ${s.reason})` : `Click to exclude (others mean ${Number(s.othersMean.toPrecision(4))}, ${s.reason})`}
+                  >
+                    {label} <small>({s.reason}) ✕</small>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <table ref={tableRef} className="grid">
         <thead>

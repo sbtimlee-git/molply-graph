@@ -50,6 +50,25 @@ button:disabled { opacity: .45; cursor: default; }
 .grid td.excluded input,
 .grid td.excluded.readonly-cell,
 .syn-grid td.excluded input { color: #3a6cf0; font-style: italic; text-decoration: line-through; background: #f1f5ff; }
+.grid td.outlier-suspect,
+.grid td.outlier-suspect input,
+.grid td.outlier-suspect.readonly-cell,
+.syn-grid td.outlier-suspect,
+.syn-grid td.outlier-suspect input { background: #fef3c7 !important; color: #9a3412 !important; font-weight: 700; box-shadow: inset 0 0 0 1.5px #f59e0b; }
+.outlier-btn { padding: 3px 9px; font-size: 12px; font-weight: 600; border: 1px solid #f59e0b; border-radius: 6px; background: #fffbeb; color: #b45309; cursor: pointer; }
+.outlier-btn:hover { background: #fef3c7; }
+.outlier-btn.active { background: #f59e0b; color: #ffffff; border-color: #d97706; }
+.outlier-bar { margin: 6px 0 8px; padding: 8px 10px; border: 1px solid #fcd34d; border-radius: 8px; background: #fffbeb; font-size: 12px; color: #78350f; }
+.outlier-bar-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.outlier-bar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.outlier-bar-actions button { padding: 2px 8px; font-size: 11.5px; border-radius: 5px; border: 1px solid #d97706; background: #ffffff; color: #92400e; cursor: pointer; }
+.outlier-bar-actions button:hover { background: #fef3c7; }
+.outlier-bar-actions button.outlier-exclude-all { background: #dc2626; border-color: #b91c1c; color: #ffffff; font-weight: 600; }
+.outlier-bar-actions button.outlier-exclude-all:hover { background: #b91c1c; }
+.outlier-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.outlier-chip { padding: 2px 8px; font-size: 11.5px; border: 1px solid #f59e0b; border-radius: 999px; background: #ffffff; color: #9a3412; cursor: pointer; font-weight: 600; }
+.outlier-chip:hover { background: #fee2e2; border-color: #ef4444; color: #991b1b; }
+.outlier-chip small { font-weight: 500; opacity: 0.85; }
 .grid th.blank-hd { background: #fef3c7; color: #92400e; font-size: 11.5px; padding: 4px 6px; text-align: center; }
 .grid td.blank-cell { background: #fffbeb; }
 .grid td.readonly-cell { text-align: right; padding: 5px 6px; font-variant-numeric: tabular-nums; color: #334155; background: #fafbfd; }
